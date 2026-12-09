@@ -87,7 +87,7 @@ Recon may only be declared complete when all of the following hold:
 
 | Gate | When | Reference script → OUTDIR copy | Commonly required edits |
 |---|---|---|---|
-| **A (static)** | After Phase 0, before the **first** harvest/spider run | `harvest_static.py` / `spider_mpa.py` | **Most sites run fine with the default regex**; only adjust the endpoint regex, webpack/Vite `publicPath`, or MPA exclude/cookie when the manifest/dialect does not match |
+| **A (static)** | After Phase 0, before the **first** harvest/spider run | `harvest_static.py` / `spider_mpa.py` | **Most sites run fine with the default regex**; only adjust the endpoint regex, webpack/Vite `publicPath`, or MPA exclude/depth settings when the manifest or dialect does not match |
 | **B (runtime)** | After Phase 2, before running depth/coverage | `runtime_harvest.js` / `preload.js` + `config.json` | Cookie/localStorage keys, neutralized success values, stubs, login regex, API prefix, hash/history routing |
 
 **Mandatory SPA ordering** (not swappable; phase numbers take precedence over "explore first, script later"):
@@ -150,7 +150,7 @@ Fetch the entry HTML and **create `OUTDIR`** (do not modify the skill's `scripts
 - **MPA**: SSR + `<form>`, no endpoint bundle → after gate A:
 
 ```bash
-python3 recon/spider_mpa.py <BASE_URL> <OUTDIR> [--cookie "session=..."] [--max 300] [--depth 5] [--exclude "logout|delete|destroy"]
+python3 recon/spider_mpa.py <BASE_URL> <OUTDIR> [--max 300] [--depth 5] [--exclude "logout|delete|destroy"]
 ```
 
 Produces `forms.txt`, `links.txt`, `api_inline.txt`. For an SPA, if forms ≈ 0 → switch to Phase 1.
@@ -163,6 +163,9 @@ Follow [Scripts and gates](#scripts-and-gates) · [Tooling and output constraint
 
 ```bash
 python3 recon/harvest_static.py <BASE_URL> <OUTDIR>
+# Add only separately approved static origins:
+#   --allow-origin https://static.example.test
+# Use --insecure only for an approved self-signed target.
 ```
 
 harvest: parse HTML scripts → webpack/Vite manifest → download all lazy chunks → produce `js/`, `api_static.txt`, `routes.txt`, `chunkmap.txt`.
