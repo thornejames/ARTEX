@@ -1,132 +1,35 @@
 ---
 name: api-security
-description: "Invoke this skill when the task is authorized offensive testing of a REST, GraphQL, WebSocket, or SOAP API beyond recon: authentication and authorization flaws (BOLA, IDOR, BFLA), JWT and OAuth weaknesses, GraphQL-specific abuse, input validation, business logic, rate-limit trust confusion, and excessive data exposure."
+description: "Review REST, GraphQL, WebSocket, and SOAP API security using supplied contracts, source, approved evidence, and ordinary regression tests. Use to verify expected access rules, identify control gaps, and document fixes."
 ---
 
-# API Security Testing (REST, GraphQL, WebSocket, SOAP)
+# Defensive API security review
 
-This is the hunting counterpart of api-recon. api-recon maps the API surface and stops; this skill attacks the mapped surface under an authorized engagement. The standing finding quality gates and the adversarial gate in your system prompt apply throughout, and an access-control finding only exists once a second account or role has proven the boundary is real.
+Use the operator-supplied API inventory, schema, source and existing ARTEX evidence to review security controls. Identify the contract or source revision, environment, relevant roles and tenant boundaries before starting. Follow the ARTEX task scope, egress policy and approval gates. An operation found in code or a specification does not grant permission to call it.
 
-Attribution: adapted from the `api-security` playbook of [zhaoxuya520/reverse-skill](https://github.com/zhaoxuya520/reverse-skill) (MIT License).
+## Build the expected access matrix
 
-## Boundaries
+For each in-scope operation, record its route or operation name, identity requirements, allowed roles, object ownership rules, expected fields, and whether it changes state. Include older supported API versions, asynchronous work and alternate protocol bindings when supplied.
 
-- Rate-limit and load tests only within the engagement's written impact budget. Most bounty programs forbid denial of service outright; volume that degrades the service for other users is out of bounds. Race-condition tests use a handful of concurrent requests, never load tools.
-- Do not exfiltrate real user data to prove a BOLA. One record you are authorized to touch, or your own second account, is sufficient evidence.
-- Destructive payloads (deletion, mass assignment on write endpoints) only against accounts and resources created for the test.
-- Every confirmed finding needs a replayable artifact: the exact request, the exact response, and the authorization context that produced it.
+| Area | Review in source, configuration or existing evidence |
+| --- | --- |
+| Authentication | Token signature and algorithm policy, issuer and audience, lifetime, key selection, and credential handling across logs and errors |
+| OAuth | Redirect allowlists, state and PKCE enforcement, token audience, and storage and logging policy |
+| Authorization | Server-side checks of operation permission, ownership, tenant and field visibility. Trace the request through the handler to the data layer |
+| Input and updates | Request schema checks, explicit writable fields, and defined handling of missing, null or unexpected values |
+| GraphQL | Resolver-level checks, consistent field visibility, query budgets, and matching controls on bulk operations |
+| WebSocket | Authentication at connection time, authorization for subscriptions and messages, and session expiry |
+| SOAP | Schema validation, safe XML parser configuration, and consistent authorization across operations |
+| Rate limits and state | Trusted client identity, quotas by principal, idempotency and transaction boundaries. Inspect configuration and tests for these guarantees |
 
-## Phase checklists
+## Validate controls
 
-### Phase 1: discovery (handoff from api-recon)
+- Prefer existing contract and unit tests. Use synthetic roles, identities and records in isolated fixtures. Assert ordinary expected allow and deny decisions and verify the denied case leaves data unchanged. For example, an owner can read its fixture while a role with no read permission receives the documented denial.
+- Check that the relevant authorization and tenant constraints are reached through the normal application entry point. Unit tests that stub out the control under review provide incomplete coverage.
+- Keep validation offline where possible. Before any permitted interaction with a deployed service, verify the exact operation and environment against approved task scope and egress, and confirm the identity, records, expected effects and approval requirements. Stop when authority, side effects or evidence handling are unclear.
 
-- Spec sources: `/swagger.json`, `/openapi.json`, `/api-docs`, `/graphql`, JS bundles, robots.txt.
-- Undocumented path brute force: ffuf with the bundled wordlists (`/opt/wordlists/api.txt` in the image, `./wordlists/api.txt` locally; `common.txt` for generic content discovery) or kiterunner for bigger runs.
-- GraphQL introspection, three tiers: the full introspection query; a trimmed query if the full one is blocked; minimal `__schema { types { name } }` as the last probe.
+## Report with provenance
 
-### Phase 2: authentication
+Record the reviewed revision, operation, expected rule, observed result, test or capture reference, and any untested paths. Keep credentials and unrelated tenant data out of summaries and exports. Describe a source-level concern as such and state the evidence needed to confirm its impact. Follow the [ARTEX evidence guide](../../docs/vulnerability-traffic-evidence.md) for claims based on captured traffic.
 
-JWT (jwt_tool or manual):
-
-- [ ] `alg: none`: header rewritten, signature stripped.
-- [ ] key confusion: RS256 public key accepted as an HS256 secret.
-- [ ] weak HMAC secret: dictionary attack (`jwt_tool -C -d wordlist.txt`).
-- [ ] expired or tampered claims: `exp`, `iat`, `sub`, `role`.
-- [ ] `kid` injection: path traversal inside the key id.
-
-OAuth 2.0:
-
-- [ ] `redirect_uri` manipulation leading to authorization-code theft.
-- [ ] missing `state` (CSRF on the authorization flow).
-- [ ] token leakage via `Referer` or platform logs.
-- [ ] missing PKCE on public clients.
-
-GraphQL auth:
-
-- [ ] mutation reachable through GET (CSRF).
-- [ ] batched queries bypassing per-operation authorization.
-
-### Phase 3: authorization (BOLA / IDOR / BFLA)
-
-BOLA, object level:
-
-- [ ] enumerate numeric ids: `/user/1` to `/user/2`.
-- [ ] enumerate UUIDs harvested from other responses.
-- [ ] substitute usernames or emails in paths and bodies.
-- [ ] two-session replay: user A's session requesting user B's objects (Burp Autorize or a manual response diff).
-
-BFLA, function level:
-
-- [ ] standard user calling admin endpoints.
-- [ ] HTTP method swap: GET to PUT, PATCH, DELETE.
-- [ ] version downgrade: `/v2/admin` to `/v1/admin`.
-- [ ] batch-operation injection: append an admin id to the bulk body.
-
-### Phase 4: GraphQL-specific
-
-- [ ] introspection exposing schema details it should hide.
-- [ ] alias overload (dozens of aliases in one query) and batched queries as compute amplification, within the impact budget.
-- [ ] field-suggestion error messages leaking schema names.
-- [ ] GraphiQL or a playground exposed unauthenticated.
-- [ ] deep nesting as a resource-exhaustion vector, within the impact budget.
-- [ ] trace or debug mode returning metadata.
-
-### Phase 5: REST input validation
-
-- [ ] HTTP method swap on every endpoint.
-- [ ] Content-Type tampering: JSON to XML to multipart (XXE where XML is accepted).
-- [ ] NoSQL operator injection: `{"username": {"$gt": ""}}`.
-- [ ] SSRF through URL-taking parameters (webhooks, avatar imports, fetchers).
-- [ ] HTTP parameter pollution: `?role=user&role=admin`.
-- [ ] mass assignment: `is_admin: true` added to request bodies.
-
-### Phase 6: business logic and differential testing
-
-- [ ] diff v1 against v2 of the same API: status-code changes, removed fields, latency regressions.
-- [ ] role matrix: admin, user, readonly through the same workflow.
-- [ ] coupon, credit, and price manipulation on test accounts.
-- [ ] TOCTOU races with a few concurrent requests.
-
-### Phase 7: WebSocket
-
-- [ ] endpoint discovery (upgrade handshakes).
-- [ ] message injection, prototype pollution through frames.
-- [ ] oversized-message handling.
-- [ ] type confusion in frame payloads.
-- [ ] cross-site WebSocket hijacking (CSWH).
-
-### Phase 8: rate-limit trust confusion
-
-- [ ] header spoofing: `X-Forwarded-For`, `X-Real-IP`, reported as a trust-boundary finding, never scaled into volume.
-- [ ] path variants: `/api/`, `/api`, `/Api/`, `/API/` bypassing a path-keyed limiter.
-- [ ] the finding is the bypass mechanism itself; do not demonstrate it under load.
-
-### Phase 9: data exposure
-
-- [ ] response fields beyond what the UI renders (diff the API response against the page).
-- [ ] pagination enumeration: `?page=1&limit=10000`.
-- [ ] error messages leaking stack traces, internal paths, or SQL.
-- [ ] GraphQL nested traversal reaching unauthorized data.
-- [ ] spec files exposing internal endpoints.
-
-### Phase 10: regression handoff
-
-- [ ] persist every confirmed finding as a replayable request (curl command or HAR artifact) so retests and the reporter can re-verify.
-- [ ] mark which findings are safe to re-run and which are one-shot (nonce or state dependent).
-
-## Tools
-
-| Tool | Use | Notes |
-|---|---|---|
-| curl + jq | request replay and diffing | always available |
-| jwt_tool | JWT attack automation | pip-installable; verify before use |
-| ffuf, kiterunner | endpoint brute force | bundled lists at `/opt/wordlists/` in the image (`./wordlists/` locally): `common.txt` for content discovery, `api.txt` for API paths, `subdomains.txt` for vhost fuzz, `params.txt` for `?FUZZ=`; larger community tiers (`./wordlists/upstream/*.txt`) require an operator to run `wordlists/fetch-seclists.sh` (`--small`/`--medium`/`--full`) on the host beforehand — do not invoke `fetch-seclists.sh` from inside the container (`/opt/wordlists` is root-owned and not writable by uid 10001) |
-| Burp Autorize, AuthMatrix | two-session authorization diffing | only where a Burp instance exists |
-
-The upstream playbook also names Vespasian, Entropy, Escape DAST, FireTail, and api.sh; treat those as references until verified in this environment, and prefer the manual checklists over unverified tooling.
-
-## Completion self-check
-
-- [ ] every executed phase produced artifacts (requests, responses, diffs) in the work dir.
-- [ ] each access-control finding was confirmed with a second session or role.
-- [ ] nothing in the report relies on a tool or output you did not actually run.
+Attribution: adapted from the original API security playbook in [reverse-skill](https://github.com/zhaoxuya520/reverse-skill) (MIT License).
