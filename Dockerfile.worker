@@ -114,6 +114,21 @@ RUN set -eux; \
 
 ENV PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
 
+# Bake the locked API-recon runtime into the worker; task execution must not
+# download npm dependencies. Reuse the Playwright-managed browser already in
+# the base image through a stable path accessible to the unprivileged worker.
+COPY skills/api-recon/scripts/package.json skills/api-recon/scripts/package-lock.json /opt/artex-tools/api-recon/
+RUN set -eux; \
+    cd /opt/artex-tools/api-recon; \
+    npm ci --omit=dev --ignore-scripts --no-audit --no-fund; \
+    CHROMIUM_BIN="$(find /root/.cache/ms-playwright -type f -path '*/chrome-linux64/chrome' -perm /111 | sort -V | tail -1)"; \
+    test -n "$CHROMIUM_BIN"; \
+    ln -sf "$CHROMIUM_BIN" /usr/local/bin/artex-chromium; \
+    NODE_PATH=/opt/artex-tools/api-recon/node_modules node -e "require.resolve('puppeteer-core')"; \
+    /usr/local/bin/artex-chromium --version
+ENV NODE_PATH=/opt/artex-tools/api-recon/node_modules:/usr/local/lib/node_modules \
+    CHROMIUM=/usr/local/bin/artex-chromium
+
 ARG TARGETARCH
 
 # Pinned Microsoft Entra assessment tooling.
@@ -201,5 +216,8 @@ ENV HOME=/home/exec \
     TERM=xterm \
     WORDLISTS_DIR=/opt/wordlists \
     FFUF_WORDLISTS_DIR=/opt/wordlists
+RUN node -e "require.resolve('puppeteer-core')" \
+ && test -x "$CHROMIUM" \
+ && "$CHROMIUM" --version
 ENTRYPOINT []
 CMD ["sleep", "infinity"]
