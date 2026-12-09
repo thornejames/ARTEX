@@ -100,7 +100,7 @@ Do not upgrade the CLI during the task.
 Use a unique task-local name and an in-memory profile:
 
 ```bash
-playwright-cli -s=<task-session> open <approved-url>
+playwright-cli -s=<task-session> open <approved-url> --browser=chromium
 playwright-cli -s=<task-session> snapshot --depth=4
 ```
 
@@ -114,7 +114,6 @@ Prefer snapshots and targeted searches:
 playwright-cli -s=<task-session> snapshot --depth=4
 playwright-cli -s=<task-session> find "Sign in"
 playwright-cli -s=<task-session> find --regex "/error|warning|denied/i"
-playwright-cli -s=<task-session> eval "document.title"
 ```
 
 Before each click, identify whether the element navigates, mutates state, opens a third-party origin or triggers a download.

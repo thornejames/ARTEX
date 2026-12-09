@@ -37,7 +37,7 @@ Load only into the matching approved task and account:
 
 ```bash
 playwright-cli -s=<task-session> state-load <workspace>/browser-state/state.json
-playwright-cli -s=<task-session> open <approved-url>
+playwright-cli -s=<task-session> open <approved-url> --browser=chromium
 ```
 
 Confirm the resulting URL and account context before testing.

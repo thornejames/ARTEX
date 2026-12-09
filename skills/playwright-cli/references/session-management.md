@@ -5,7 +5,7 @@ Use one uniquely named, in-memory browser session per task workflow.
 ## Default session model
 
 ```bash
-playwright-cli -s=<task-session> open <approved-url>
+playwright-cli -s=<task-session> open <approved-url> --browser=chromium
 playwright-cli -s=<task-session> snapshot --depth=4
 playwright-cli -s=<task-session> close
 ```
