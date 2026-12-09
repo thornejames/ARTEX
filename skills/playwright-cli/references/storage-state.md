@@ -1,275 +1,85 @@
-# Storage Management
+# Protected Browser State
 
-Manage cookies, localStorage, sessionStorage, and browser storage state.
+Browser state can contain live session cookies, refresh tokens, anti-CSRF values, account identifiers and tenant data. Handle it as credential material.
 
-## Storage State
+## Default rule
 
-Save and restore complete browser state including cookies and storage.
+Do not list, print, pipe, export, modify or reuse cookies, localStorage, sessionStorage or IndexedDB during routine browser inspection.
 
-### Save Storage State
+Use an in-memory browser session. Obtain explicit authorization before saving or loading state.
 
-```bash
-# Save to auto-generated filename (storage-state-{timestamp}.json)
-playwright-cli state-save
+## Approved state reuse
 
-# Save to specific filename
-playwright-cli state-save my-auth-state.json
-```
+State reuse is acceptable only when:
 
-### Restore Storage State
+- the operator supplied the account or state;
+- the account and origin are in scope;
+- the workflow requires authentication;
+- the state is stored only in the task workspace;
+- the file is never committed or copied into chat;
+- cleanup is planned.
 
-```bash
-# Load storage state from file
-playwright-cli state-load my-auth-state.json
-
-# Reload page to apply cookies
-playwright-cli open https://example.com
-```
-
-### Storage State File Format
-
-The saved file contains:
-
-```json
-{
-  "cookies": [
-    {
-      "name": "session_id",
-      "value": "abc123",
-      "domain": "example.com",
-      "path": "/",
-      "expires": 1893456000,
-      "httpOnly": true,
-      "secure": true,
-      "sameSite": "Lax"
-    }
-  ],
-  "origins": [
-    {
-      "origin": "https://example.com",
-      "localStorage": [
-        { "name": "theme", "value": "dark" },
-        { "name": "user_id", "value": "12345" }
-      ]
-    }
-  ]
-}
-```
-
-## Cookies
-
-### List All Cookies
+Prepare a protected location:
 
 ```bash
-playwright-cli cookie-list
+install -d -m 0700 <workspace>/browser-state
+umask 077
 ```
 
-### Filter Cookies by Domain
+Save only when approved:
 
 ```bash
-playwright-cli cookie-list --domain=example.com
+playwright-cli -s=<task-session> state-save <workspace>/browser-state/state.json
+chmod 0600 <workspace>/browser-state/state.json
 ```
 
-### Filter Cookies by Path
+Load only into the matching approved task and account:
 
 ```bash
-playwright-cli cookie-list --path=/api
+playwright-cli -s=<task-session> state-load <workspace>/browser-state/state.json
+playwright-cli -s=<task-session> open <approved-url>
 ```
 
-### Get Specific Cookie
+Confirm the resulting URL and account context before testing.
+
+## Prohibited handling
+
+Do not:
+
+- run broad cookie or storage listings without a defined need;
+- assign cookie or token values to shell variables;
+- include credentials directly in CLI arguments or examples;
+- persist a real user profile;
+- reuse state across clients, tenants or engagements;
+- copy a state file into evidence or a report;
+- inject a forged privileged session and claim server-side compromise;
+- delete browser databases or clear state on a real user profile.
+
+If a specific storage key must be inspected, record only its name, origin and security relevance. Redact the value.
+
+## Operator-supplied credentials
+
+Use the approved secret-delivery mechanism. Avoid command history and generated test output. Never place a real password in a Playwright test, shell command, snapshot, trace or video.
+
+## Cleanup
+
+After approved evidence has been retained:
 
 ```bash
-playwright-cli cookie-get session_id
+playwright-cli -s=<task-session> close
+find <workspace>/browser-state -type f -maxdepth 1 -print
 ```
 
-### Set a Cookie
+Resolve the exact task-local files before deletion. Do not use broad recursive cleanup paths. Record that state was removed according to the engagement retention policy.
 
-```bash
-# Basic cookie
-playwright-cli cookie-set session abc123
+## Evidence
 
-# Cookie with options
-playwright-cli cookie-set session abc123 --domain=example.com --path=/ --httpOnly --secure --sameSite=Lax
+For authentication-related findings, retain redacted evidence showing:
 
-# Cookie with expiration (Unix timestamp)
-playwright-cli cookie-set remember_me token123 --expires=1893456000
-```
+- the approved account role;
+- the relevant origin;
+- the observed behavior;
+- whether state was supplied, saved or loaded;
+- prerequisites and limitations.
 
-### Delete a Cookie
-
-```bash
-playwright-cli cookie-delete session_id
-```
-
-### Clear All Cookies
-
-```bash
-playwright-cli cookie-clear
-```
-
-### Advanced: Multiple Cookies or Custom Options
-
-For complex scenarios like adding multiple cookies at once, use `run-code`:
-
-```bash
-playwright-cli run-code "async page => {
-  await page.context().addCookies([
-    { name: 'session_id', value: 'sess_abc123', domain: 'example.com', path: '/', httpOnly: true },
-    { name: 'preferences', value: JSON.stringify({ theme: 'dark' }), domain: 'example.com', path: '/' }
-  ]);
-}"
-```
-
-## Local Storage
-
-### List All localStorage Items
-
-```bash
-playwright-cli localstorage-list
-```
-
-### Get Single Value
-
-```bash
-playwright-cli localstorage-get token
-```
-
-### Set Value
-
-```bash
-playwright-cli localstorage-set theme dark
-```
-
-### Set JSON Value
-
-```bash
-playwright-cli localstorage-set user_settings '{"theme":"dark","language":"en"}'
-```
-
-### Delete Single Item
-
-```bash
-playwright-cli localstorage-delete token
-```
-
-### Clear All localStorage
-
-```bash
-playwright-cli localstorage-clear
-```
-
-### Advanced: Multiple Operations
-
-For complex scenarios like setting multiple values at once, use `run-code`:
-
-```bash
-playwright-cli run-code "async page => {
-  await page.evaluate(() => {
-    localStorage.setItem('token', 'jwt_abc123');
-    localStorage.setItem('user_id', '12345');
-    localStorage.setItem('expires_at', Date.now() + 3600000);
-  });
-}"
-```
-
-## Session Storage
-
-### List All sessionStorage Items
-
-```bash
-playwright-cli sessionstorage-list
-```
-
-### Get Single Value
-
-```bash
-playwright-cli sessionstorage-get form_data
-```
-
-### Set Value
-
-```bash
-playwright-cli sessionstorage-set step 3
-```
-
-### Delete Single Item
-
-```bash
-playwright-cli sessionstorage-delete step
-```
-
-### Clear sessionStorage
-
-```bash
-playwright-cli sessionstorage-clear
-```
-
-## IndexedDB
-
-### List Databases
-
-```bash
-playwright-cli run-code "async page => {
-  return await page.evaluate(async () => {
-    const databases = await indexedDB.databases();
-    return databases;
-  });
-}"
-```
-
-### Delete Database
-
-```bash
-playwright-cli run-code "async page => {
-  await page.evaluate(() => {
-    indexedDB.deleteDatabase('myDatabase');
-  });
-}"
-```
-
-## Common Patterns
-
-### Authentication State Reuse
-
-```bash
-# Step 1: Login and save state
-playwright-cli open https://app.example.com/login
-playwright-cli snapshot
-playwright-cli fill e1 "user@example.com"
-playwright-cli fill e2 "password123"
-playwright-cli click e3
-
-# Save the authenticated state
-playwright-cli state-save auth.json
-
-# Step 2: Later, restore state and skip login
-playwright-cli state-load auth.json
-playwright-cli open https://app.example.com/dashboard
-# Already logged in!
-```
-
-### Save and Restore Roundtrip
-
-```bash
-# Set up authentication state
-playwright-cli open https://example.com
-playwright-cli eval "() => { document.cookie = 'session=abc123'; localStorage.setItem('user', 'john'); }"
-
-# Save state to file
-playwright-cli state-save my-session.json
-
-# ... later, in a new session ...
-
-# Restore state
-playwright-cli state-load my-session.json
-playwright-cli open https://example.com
-# Cookies and localStorage are restored!
-```
-
-## Security Notes
-
-- Never commit storage state files containing auth tokens
-- Add `*.auth-state.json` to `.gitignore`
-- Delete state files after automation completes
-- Use environment variables for sensitive data
-- By default, sessions run in-memory mode which is safer for sensitive operations
+Do not retain reusable session material.
