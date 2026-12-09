@@ -46,7 +46,7 @@ catch (e) { console.error("[!] run `npm ci --ignore-scripts` in the scripts/ dir
 function loadCfg(p) {
   const c = JSON.parse(fs.readFileSync(p, 'utf8'));
   c.baseUrl || (() => { throw new Error("config.baseUrl required"); })();
-  c.chromium = c.chromium || process.env.CHROMIUM || '/usr/bin/chromium';
+  c.chromium = c.chromium || process.env.CHROMIUM || '/usr/local/bin/artex-chromium';
   c.neutralize = c.neutralize || { fields: ['response_code', 'code', 'errno', 'ret', 'status'], success: 0, flags: { success: true } };
   if (Object.prototype.hasOwnProperty.call(c, 'forward')) {
     throw new Error('config.forward was removed because it could replay mutation requests; use passThroughSafeReads');
