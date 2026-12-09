@@ -1,5 +1,19 @@
 # Test generation (plan → generate → heal)
 
+## ARTEX assessment gate
+
+Use this workflow only for an approved application and test account. Generated tests can submit forms, create records, send messages and retain credentials in source or artifacts.
+
+- Keep targets and redirects within registered Task Scope.
+- Use observation-only exploration until the exact mutations are approved.
+- Never place real passwords, tokens, cookies or personal data in test source.
+- Read secrets at runtime through the approved secret mechanism and prevent them from appearing in generated output.
+- Use designated test records and record cleanup.
+- Do not install or upgrade packages during a task.
+- Run scenarios sequentially unless the operator approved concurrency and independent state.
+- Review generated code before execution; generated code is not automatically safe.
+
+
 End-to-end workflow for authoring and maintaining Playwright tests with `playwright-cli`. Every `playwright-cli` action emits the equivalent Playwright TypeScript, and that generated code is the raw material for every test. The sections below can be used independently:
 
 - **How generation works** — the core mechanic everything else relies on: actions become TypeScript, plus how to add assertions.
@@ -7,7 +21,7 @@ End-to-end workflow for authoring and maintaining Playwright tests with `playwri
 - **Generate** — turn a spec into Playwright test files. Update the spec if it's vague or stale.
 - **Heal** — diagnose failing tests, fix the code, reconcile the spec with reality.
 
-Plan / generate / heal lean on the same mechanic: run `npx playwright test --debug=cli` in the background, then `playwright-cli attach tw-XXXX` to drive the paused page interactively. See [playwright-tests.md](playwright-tests.md) for the debug/attach mechanics.
+Plan / generate / heal lean on the same mechanic: run `npx --no-install playwright test --debug=cli` in the background, then `playwright-cli attach tw-XXXX` to drive the paused page interactively. See [playwright-tests.md](playwright-tests.md) for the debug/attach mechanics.
 
 ---
 
@@ -17,7 +31,7 @@ Every action you perform with `playwright-cli` generates corresponding Playwrigh
 
 ```bash
 # Start a session
-playwright-cli open https://example.com/login
+playwright-cli open <approved-login-url>
 
 # Take a snapshot to see elements
 playwright-cli snapshot
@@ -28,9 +42,9 @@ playwright-cli fill e1 "user@example.com"
 # Ran Playwright code:
 # await page.getByRole('textbox', { name: 'Email' }).fill('user@example.com');
 
-playwright-cli fill e2 "password123"
+playwright-cli fill e2 "$TEST_PASSWORD"
 # Ran Playwright code:
-# await page.getByRole('textbox', { name: 'Password' }).fill('password123');
+# await page.getByRole('textbox', { name: 'Password' }).fill(process.env.TEST_PASSWORD ?? '');
 
 playwright-cli click e3
 # Ran Playwright code:
@@ -46,9 +60,9 @@ import { test, expect } from '@playwright/test';
 
 test('login flow', async ({ page }) => {
   // Generated code from playwright-cli session:
-  await page.goto('https://example.com/login');
+  await page.goto('<approved-login-url>');
   await page.getByRole('textbox', { name: 'Email' }).fill('user@example.com');
-  await page.getByRole('textbox', { name: 'Password' }).fill('password123');
+  await page.getByRole('textbox', { name: 'Password' }).fill(process.env.TEST_PASSWORD ?? '');
   await page.getByRole('button', { name: 'Sign In' }).click();
 
   // Add assertions
@@ -73,7 +87,7 @@ await page.locator('#submit-btn').click();
 Take snapshots to understand the page structure before recording actions:
 
 ```bash
-playwright-cli open https://example.com
+playwright-cli open <approved-url>
 playwright-cli snapshot
 # Review the element structure
 playwright-cli click e5
@@ -153,12 +167,7 @@ test -f playwright.config.ts || test -f playwright.config.js
 npx --no-install playwright --version
 ```
 
-If there is no Playwright install, add the test runner at the version ARTEX ships (its Chromium is already installed in the image), then write a minimal `playwright.config.ts` with `testDir: './tests'`:
-
-```bash
-npm init -y
-npm install --save-dev --save-exact @playwright/test@1.65.1
-```
+If the workspace does not already contain the required Playwright test runner, report the environment gap. Do not run `npm install`, modify the target project or download dependencies during the task.
 
 ### 1.2 Prerequisite: seed test
 
@@ -171,7 +180,7 @@ Minimum viable seed:
 import { test } from '@playwright/test';
 
 test('seed', async ({ page }) => {
-  await page.goto('https://example.com/');
+  await page.goto('<approved-url>');
 });
 ```
 
@@ -184,7 +193,7 @@ export { expect } from '@playwright/test';
 
 export const test = baseTest.extend({
   page: async ({ page }, use) => {
-    await page.goto('https://example.com/');
+    await page.goto('<approved-url>');
     await use(page);
   },
 });
@@ -206,7 +215,7 @@ If no seed exists, create one that at least navigates to the app.
 Launch the app via the seed in the background and attach:
 
 ```bash
-PLAYWRIGHT_HTML_OPEN=never npx playwright test tests/seed.spec.ts --debug=cli
+PLAYWRIGHT_HTML_OPEN=never npx --no-install playwright test tests/seed.spec.ts --debug=cli
 # wait for "Debugging Instructions" and the session name tw-XXXX
 playwright-cli attach tw-XXXX
 ```
@@ -294,14 +303,14 @@ Goal: take a spec file and produce Playwright test files. Optionally update the 
 For each target scenario, in sequence (never in parallel — scenarios share the seed session):
 
 ```bash
-PLAYWRIGHT_HTML_OPEN=never npx playwright test <seed-file> --debug=cli   # background
+PLAYWRIGHT_HTML_OPEN=never npx --no-install playwright test <seed-file> --debug=cli   # background
 playwright-cli attach tw-XXXX
 # resume
 ```
 
 **Do not** just open the app url with playwright-cli, always go through the test to capture any custom setup done there.
 
-Walk the scenario's `Steps:` one by one with `playwright-cli`, treating the spec as the plan and the live app as the source of truth. If a step is vague ("click the button" — which button?), references an element that no longer exists, or contradicts the app's actual behaviour, use your judgement: update the spec to match what the app really does, then keep going. Editing the spec mid-generation is expected.
+Walk the scenario's `Steps:` one by one with `playwright-cli`, treating the specification as the plan and the live app as evidence. Stop before any unapproved mutation. If a step is vague ("click the button" — which button?), references an element that no longer exists, or contradicts the app's actual behaviour, use your judgement: update the spec to match what the app really does, then keep going. Editing the spec mid-generation is expected.
 
 Every action prints the equivalent Playwright TypeScript (see [How generation works](#0-how-generation-works)):
 
@@ -330,7 +339,7 @@ test.describe('Signing in and out', () => {
     await page.getByRole('textbox', { name: 'username' }).fill('John Doe');
 
     // 3. Type password
-    await page.getByRole('textbox', { name: 'password' }).fill('TestPassword');
+    await page.getByRole('textbox', { name: 'password' }).fill(process.env.TEST_PASSWORD ?? '');
 
     // 4. Press Enter to submit
     await page.getByRole('textbox', { name: 'password' }).press('Enter');
@@ -350,14 +359,14 @@ Rules:
 
 ### 2.3 Generate multiple scenarios
 
-Loop 2.2 over the targeted scenarios one at a time, restarting the seed between each so every test starts from a clean page. This is safe to parallelise due to unique generated session names - just make sure each test run is stopped.
+Loop 2.2 over the targeted scenarios one at a time, restarting the seed between each so every test starts from a clean page. Run scenarios sequentially by default. Use parallel sessions only with explicit approval, independent test data and separate evidence paths.
 
 ### 2.4 Run generated tests
 
 After generation, run the new tests once:
 
 ```bash
-PLAYWRIGHT_HTML_OPEN=never npx playwright test tests/<group>/<scenario>.spec.ts
+PLAYWRIGHT_HTML_OPEN=never npx --no-install playwright test tests/<group>/<scenario>.spec.ts
 ```
 
 Any failure goes to Section 3.
@@ -371,7 +380,7 @@ Goal: fix failing tests, and update the spec if the app's intended behaviour cha
 ### 3.1 Find failing tests
 
 ```bash
-PLAYWRIGHT_HTML_OPEN=never npx playwright test
+PLAYWRIGHT_HTML_OPEN=never npx --no-install playwright test
 ```
 
 Record the list of failing `<file>:<line>` entries and process them one at a time. Do not attempt parallel fixes — shared state and the single CLI session make that fragile.
@@ -381,7 +390,7 @@ Record the list of failing `<file>:<line>` entries and process them one at a tim
 Run the single failing test in debug mode in the background, then attach:
 
 ```bash
-PLAYWRIGHT_HTML_OPEN=never npx playwright test tests/<group>/<scenario>.spec.ts:<line> --debug=cli
+PLAYWRIGHT_HTML_OPEN=never npx --no-install playwright test tests/<group>/<scenario>.spec.ts:<line> --debug=cli
 # wait for "Debugging Instructions" and the tw-XXXX session name
 playwright-cli attach tw-XXXX
 ```
