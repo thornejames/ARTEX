@@ -12,15 +12,15 @@ ARG TARGETARCH
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-exec-wrap ./cmd/artex-exec-wrap \
  && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-nmap ./cmd/artex-nmap
 
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+FROM ghcr.io/baarai/artex:0.7.1@sha256:4ff590c3234af26bfcfe0854456c5a99f19d66b81ba3c8853b3282a41f69c436
 RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
       bash ca-certificates curl dnsutils git iputils-ping jq netcat-openbsd \
       nmap openssh-client perl python3 procps; \
     rm -rf /var/lib/apt/lists/*; \
-    groupadd -g 10001 exec; \
-    useradd -u 10001 -g 10001 -d /home/exec -m -s /bin/bash exec; \
+    getent group 10001 >/dev/null || groupadd -g 10001 exec; \
+    getent passwd 10001 >/dev/null || useradd -u 10001 -g 10001 -d /home/exec -m -s /bin/bash exec; \
     mkdir -p /workspace /home/exec; \
     chown -R 10001:10001 /workspace /home/exec; \
     find / -xdev -perm /6000 -type f -exec chmod a-s {} +
@@ -43,6 +43,121 @@ RUN chmod 0755 /usr/local/bin/nmap
 COPY wordlists/ /opt/wordlists/
 RUN chmod -R a+rX /opt/wordlists
 
+# Internal network and Active Directory assessment foundations.
+# Interactive configuration is disabled so Kerberos packages build unattended.
+RUN set -eux; \
+    export DEBIAN_FRONTEND=noninteractive; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+      build-essential cargo rustc libffi-dev libssl-dev libkrb5-dev \
+      libsasl2-dev libldap2-dev \
+      smbclient samba-common-bin ldap-utils krb5-user \
+      snmp dnsutils nfs-common rpcbind \
+      iproute2 net-tools fping whois; \
+    rm -rf /var/lib/apt/lists/*
+
+# Keep Python offensive-security tools isolated from each other. NetExec,
+# Certipy and BloodHound may require different versions of Impacket and ldap3.
+ARG NETEXEC_COMMIT=dc14dfb5858263f04401f6a8846384d46d074835
+ARG CERTIPY_VERSION=5.1.0
+ARG BLOODHOUND_VERSION=1.9.0
+ARG IMPACKET_VERSION=0.13.1
+
+RUN set -eux; \
+    mkdir -p /opt/artex-tools; \
+    python3 -m venv /opt/artex-tools/netexec; \
+    /opt/artex-tools/netexec/bin/pip install --no-cache-dir --upgrade pip setuptools wheel; \
+    /opt/artex-tools/netexec/bin/pip install --no-cache-dir \
+      "git+https://github.com/Pennyw0rth/NetExec.git@${NETEXEC_COMMIT}"; \
+    python3 -m venv /opt/artex-tools/certipy; \
+    /opt/artex-tools/certipy/bin/pip install --no-cache-dir --upgrade pip setuptools wheel; \
+    /opt/artex-tools/certipy/bin/pip install --no-cache-dir \
+      "certipy-ad==${CERTIPY_VERSION}"; \
+    python3 -m venv /opt/artex-tools/bloodhound; \
+    /opt/artex-tools/bloodhound/bin/pip install --no-cache-dir --upgrade pip setuptools wheel; \
+    /opt/artex-tools/bloodhound/bin/pip install --no-cache-dir \
+      "bloodhound==${BLOODHOUND_VERSION}"; \
+    python3 -m venv /opt/artex-tools/impacket; \
+    /opt/artex-tools/impacket/bin/pip install --no-cache-dir --upgrade pip setuptools wheel; \
+    /opt/artex-tools/impacket/bin/pip install --no-cache-dir \
+      "impacket==${IMPACKET_VERSION}"; \
+    ln -sf /usr/sbin/john /usr/local/bin/john; \
+    chmod -R a+rX /opt/artex-tools
+
+# Expose only intended entry points. Do not put whole virtual environments in
+# PATH: Certipy and NetExec contain commands such as httpx that would shadow
+# ARTEX's pinned ProjectDiscovery binaries.
+RUN set -eux; \
+    ln -sf /opt/artex-tools/certipy/bin/certipy /usr/local/bin/certipy; \
+    ln -sf /opt/artex-tools/bloodhound/bin/bloodhound-python /usr/local/bin/bloodhound-python; \
+    for tool in /opt/artex-tools/impacket/bin/*.py; do \
+      ln -sf "$tool" "/usr/local/bin/$(basename "$tool")"; \
+    done; \
+    ln -sf /usr/sbin/showmount /usr/local/bin/showmount; \
+    printf '%s\n' \
+      '#!/bin/sh' \
+      'real=/opt/artex-tools/netexec/bin/nxc' \
+      'if [ ! -d "${HOME}/.nxc" ]; then "$real" --version >/dev/null 2>&1 || true; fi' \
+      'exec "$real" "$@"' \
+      > /usr/local/bin/nxc; \
+    printf '%s\n' \
+      '#!/bin/sh' \
+      'real=/opt/artex-tools/netexec/bin/netexec' \
+      'if [ ! -d "${HOME}/.nxc" ]; then /opt/artex-tools/netexec/bin/nxc --version >/dev/null 2>&1 || true; fi' \
+      'exec "$real" "$@"' \
+      > /usr/local/bin/netexec; \
+    chmod 0755 /usr/local/bin/nxc /usr/local/bin/netexec; \
+    printf '%s\n' \
+      'export PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin' \
+      > /etc/profile.d/artex-tools.sh; \
+    chmod 0644 /etc/profile.d/artex-tools.sh
+
+ENV PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# Pinned secret-scanning binaries with per-architecture checksums.
+ARG TARGETARCH
+ARG GITLEAKS_VERSION=8.30.1
+ARG GITLEAKS_SHA256_AMD64=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+ARG GITLEAKS_SHA256_ARM64=e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080
+ARG TRUFFLEHOG_VERSION=3.100.1
+ARG TRUFFLEHOG_SHA256_AMD64=b2460688116f29ce33f1afe16d14fef3fa3db928e74ba55a6c9fed392c60ad69
+ARG TRUFFLEHOG_SHA256_ARM64=017b4f2124199c164579caff85c07839be1c79f6e5908b0f1dd3bccc775c6452
+
+RUN set -eux; \
+    case "${TARGETARCH:-amd64}" in \
+      amd64) \
+        GITLEAKS_ARCH=x64; \
+        GITLEAKS_SUM="$GITLEAKS_SHA256_AMD64"; \
+        TRUFFLEHOG_ARCH=amd64; \
+        TRUFFLEHOG_SUM="$TRUFFLEHOG_SHA256_AMD64" ;; \
+      arm64) \
+        GITLEAKS_ARCH=arm64; \
+        GITLEAKS_SUM="$GITLEAKS_SHA256_ARM64"; \
+        TRUFFLEHOG_ARCH=arm64; \
+        TRUFFLEHOG_SUM="$TRUFFLEHOG_SHA256_ARM64" ;; \
+      *) echo "unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    mkdir -p /tmp/secret-tools/gitleaks /tmp/secret-tools/trufflehog; \
+    GITLEAKS_ASSET="gitleaks_${GITLEAKS_VERSION}_linux_${GITLEAKS_ARCH}.tar.gz"; \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
+      "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${GITLEAKS_ASSET}" \
+      -o "/tmp/secret-tools/${GITLEAKS_ASSET}"; \
+    echo "${GITLEAKS_SUM}  /tmp/secret-tools/${GITLEAKS_ASSET}" | sha256sum -c -; \
+    tar -xzf "/tmp/secret-tools/${GITLEAKS_ASSET}" \
+      -C /tmp/secret-tools/gitleaks; \
+    install -m 0755 /tmp/secret-tools/gitleaks/gitleaks /usr/local/bin/gitleaks; \
+    TRUFFLEHOG_ASSET="trufflehog_${TRUFFLEHOG_VERSION}_linux_${TRUFFLEHOG_ARCH}.tar.gz"; \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
+      "https://github.com/trufflesecurity/trufflehog/releases/download/v${TRUFFLEHOG_VERSION}/${TRUFFLEHOG_ASSET}" \
+      -o "/tmp/secret-tools/${TRUFFLEHOG_ASSET}"; \
+    echo "${TRUFFLEHOG_SUM}  /tmp/secret-tools/${TRUFFLEHOG_ASSET}" | sha256sum -c -; \
+    tar -xzf "/tmp/secret-tools/${TRUFFLEHOG_ASSET}" \
+      -C /tmp/secret-tools/trufflehog; \
+    install -m 0755 /tmp/secret-tools/trufflehog/trufflehog /usr/local/bin/trufflehog; \
+    gitleaks version; \
+    trufflehog --version; \
+    rm -rf /tmp/secret-tools
+
 USER 10001:10001
 WORKDIR /workspace
 ENV HOME=/home/exec \
@@ -50,4 +165,5 @@ ENV HOME=/home/exec \
     TERM=xterm \
     WORDLISTS_DIR=/opt/wordlists \
     FFUF_WORDLISTS_DIR=/opt/wordlists
+ENTRYPOINT []
 CMD ["sleep", "infinity"]
