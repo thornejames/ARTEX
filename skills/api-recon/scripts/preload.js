@@ -311,18 +311,30 @@
     if (s.match && !s._re) s._re = new RegExp(s.match);
   });
 
-  // --- fetch Hook ---
+  // --- fetch hook: API mutations and unapproved origins never leave the browser ---
   const rawFetch = window.fetch;
   window.fetch = async function (input, init) {
     const url = typeof input === 'string' ? input : (input && input.url) || '';
-    const method = ((init && init.method) || 'GET').toUpperCase();
-    const reqHeaders = (init && init.headers) || {};
-    const reqBody = init && init.body ? trunc(init.body) : null;
+    const method = ((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+    const reqHeaders = (init && init.headers) || (input && input.headers) || {};
+    const reqBody = init && init.body ? init.body : null;
+
+    if (!isApiRequest(url)) return rawFetch.apply(this, arguments);
 
     const mock = matchMock(url);
-    if (mock && !CONFIG.forward) {
-      recordApiDetail({ method: method, url: url, reqHeaders: reqHeaders, reqBody: reqBody, status: 200, responseBody: JSON.stringify(mock), source: 'mock' });
-      return new Response(JSON.stringify(mock), {
+    let blockedReason = '';
+    if (!isAllowedOrigin(url)) blockedReason = 'origin-not-allowed';
+    else if (!SAFE_METHODS.has(method)) blockedReason = 'mutation-method';
+    else if (!CONFIG.passThroughSafeReads) blockedReason = 'offline-stub';
+    else if (mock) blockedReason = 'explicit-stub';
+
+    if (blockedReason) {
+      const bodyText = JSON.stringify(mock || fallbackBody(url));
+      recordApiDetail({
+        method, url, reqHeaders, reqBody, status: 200,
+        responseBody: bodyText, source: 'mock', blocked: blockedReason,
+      });
+      return new Response(bodyText, {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       });
@@ -334,12 +346,11 @@
     try { text = await clone.text(); } catch (e) { /* ignore */ }
 
     recordApiDetail({
-      method: method, url: url, reqHeaders: reqHeaders, reqBody: reqBody,
-      status: resp.status, responseBody: trunc(text), source: 'fetch',
+      method, url, reqHeaders, reqBody,
+      status: resp.status, responseBody: text, source: 'fetch',
     });
 
-    if (!tier.includes('L2') && !mock) return resp;
-
+    if (!tier.includes('L2')) return resp;
     const patched = patchJsonBody(text);
     if (patched !== text) {
       return new Response(patched, {
@@ -351,7 +362,7 @@
     return resp;
   };
 
-  // --- XHR Hook ---
+  // --- XHR hook: mirrors the fetch policy ---
   const rawOpen = XMLHttpRequest.prototype.open;
   const rawSend = XMLHttpRequest.prototype.send;
   const rawSetHeader = XMLHttpRequest.prototype.setRequestHeader;
@@ -366,8 +377,8 @@
   if (CONFIG.observe && CONFIG.observe.xhrHeaders) {
     XMLHttpRequest.prototype.setRequestHeader = function (name, value) {
       if (!this.__apiReconHeaders) this.__apiReconHeaders = {};
-      this.__apiReconHeaders[name] = value;
-      window.__API_RECON_OBSERVE__.headers.push({ name: name, url: this.__apiReconUrl });
+      this.__apiReconHeaders[name] = '[REDACTED]';
+      window.__API_RECON_OBSERVE__.headers.push({ name: name, url: sanitizeUrl(this.__apiReconUrl) });
       return rawSetHeader.apply(this, arguments);
     };
   }
@@ -376,11 +387,22 @@
     const xhr = this;
     const url = xhr.__apiReconUrl || '';
     const method = (xhr.__apiReconMethod || 'GET').toUpperCase();
-    const mock = matchMock(url);
 
-    if (mock && !CONFIG.forward) {
-      const bodyStr = JSON.stringify(mock);
-      recordApiDetail({ method: method, url: url, reqHeaders: xhr.__apiReconHeaders, reqBody: trunc(body), status: 200, responseBody: bodyStr, source: 'mock' });
+    if (!isApiRequest(url)) return rawSend.apply(this, arguments);
+
+    const mock = matchMock(url);
+    let blockedReason = '';
+    if (!isAllowedOrigin(url)) blockedReason = 'origin-not-allowed';
+    else if (!SAFE_METHODS.has(method)) blockedReason = 'mutation-method';
+    else if (!CONFIG.passThroughSafeReads) blockedReason = 'offline-stub';
+    else if (mock) blockedReason = 'explicit-stub';
+
+    if (blockedReason) {
+      const bodyStr = JSON.stringify(mock || fallbackBody(url));
+      recordApiDetail({
+        method, url, reqHeaders: xhr.__apiReconHeaders, reqBody: body,
+        status: 200, responseBody: bodyStr, source: 'mock', blocked: blockedReason,
+      });
       setTimeout(function () {
         Object.defineProperty(xhr, 'readyState', { configurable: true, get: function () { return 4; } });
         Object.defineProperty(xhr, 'status', { configurable: true, get: function () { return 200; } });
@@ -395,9 +417,9 @@
     xhr.onreadystatechange = function () {
       if (xhr.readyState === 4) {
         recordApiDetail({
-          method: method, url: url, reqHeaders: xhr.__apiReconHeaders,
-          reqBody: trunc(body), status: xhr.status,
-          responseBody: trunc(xhr.responseText), source: 'xhr',
+          method, url, reqHeaders: xhr.__apiReconHeaders,
+          reqBody: body, status: xhr.status,
+          responseBody: xhr.responseText, source: 'xhr',
         });
         if (tier.includes('L2') && xhr.responseText) {
           try {
