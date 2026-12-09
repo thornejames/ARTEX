@@ -2,7 +2,7 @@
  * api-recon coverage-mode preload script — reference template
  *
  * ⚠ Not a turnkey product: adjust for the target site before injecting.
- * Common edits: loginPathRe, stubs, neutralize.fields/success, apiPattern, mockTier, forward
+ * Common edits: loginPathRe, stubs, neutralize.fields/success, apiPattern and mockTier.
  *
  * document-start injection (CDP addScriptToEvaluateOnNewDocument or a userscript)
  * CONFIG fields should be kept in sync with recon/config.json
@@ -13,7 +13,11 @@
   const CONFIG = {
     loginPathRe: /\/(login|signin)(\/|$|\?)/i,
     mockTier: 'L1+L2',
-    forward: true,
+    passThroughSafeReads: false,
+    egressConfirmed: false,
+    allowedOrigins: [],
+    captureBodies: false,
+    captureResponses: false,
     neutralize: {
       fields: ['response_code', 'code', 'errno', 'ret', 'status'],
       success: 0,
@@ -22,8 +26,8 @@
     stubs: [],
     apiPattern: /\/(api|apis|v\d+|dev|internal|graphql)\//i,
     apiFallbackRe: /^\/(api|apis|v\d+|dev|internal)\//i,
-    // API discovery enhancements: fetch/XHR hooks, request-header and response recording
-    recordDetail: true,           // record method/url/headers/body/response in detail
+    // API discovery enhancements: fetch/XHR hooks and redacted detail recording
+    recordDetail: true,           // method/path plus opt-in redacted bodies/responses
     respMax: 600,
     extractUrlsFromResponse: true, // dig nested URLs out of JSON responses
     neutralizeVueRouter: true,    // neutralize Vue beforeEach/push login redirects
@@ -46,6 +50,61 @@
     return s.length > n ? s.slice(0, n) + '…' : s;
   }
 
+  const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+  const SENSITIVE_KEY = /pass(word)?|token|secret|authorization|cookie|session|api[-_]?key|client[-_]?secret/i;
+
+  function parseUrl(value) {
+    try { return new URL(String(value || ''), location.href); }
+    catch (e) { return null; }
+  }
+
+  function isApiRequest(value) {
+    const parsed = parseUrl(value);
+    return !!parsed && CONFIG.apiPattern.test(parsed.pathname);
+  }
+
+  function isAllowedOrigin(value) {
+    const parsed = parseUrl(value);
+    if (!parsed) return false;
+    const allowed = new Set([location.origin]);
+    for (const item of CONFIG.allowedOrigins || []) {
+      const candidate = parseUrl(item);
+      if (candidate) allowed.add(candidate.origin);
+    }
+    return allowed.has(parsed.origin);
+  }
+
+  function redactObject(value) {
+    if (Array.isArray(value)) return value.map(redactObject);
+    if (value && typeof value === 'object') {
+      const out = {};
+      for (const [key, item] of Object.entries(value)) {
+        out[key] = SENSITIVE_KEY.test(key) ? '[REDACTED]' : redactObject(item);
+      }
+      return out;
+    }
+    return value;
+  }
+
+  function redactText(value) {
+    if (value == null) return null;
+    try { return trunc(JSON.stringify(redactObject(JSON.parse(String(value))))); }
+    catch (e) { return '[non-JSON content omitted]'; }
+  }
+
+  function sanitizeUrl(value) {
+    const parsed = parseUrl(value);
+    if (!parsed) return '[invalid URL omitted]';
+    for (const key of [...parsed.searchParams.keys()]) parsed.searchParams.set(key, '[REDACTED]');
+    const prefix = parsed.origin === location.origin ? '' : parsed.origin;
+    return prefix + parsed.pathname + parsed.search;
+  }
+
+  function headerNames(headers) {
+    try { return [...new Headers(headers || {}).keys()].sort(); }
+    catch (e) { return []; }
+  }
+
   function extractApiUrlsFromText(text) {
     if (!CONFIG.extractUrlsFromResponse || !text) return;
     const re = /["'](\/(?:api|apis|v\d+|dev|internal|graphql)[^"'`\\s]*)["'`]/gi;
@@ -62,17 +121,26 @@
   }
 
   function recordApi(url, method) {
-    const p = String(url || '').split('?')[0];
-    if (CONFIG.apiPattern.test(p)) {
-      window.__API_RECON_LOG__.add((method || 'GET').toUpperCase() + ' ' + p);
+    const parsed = parseUrl(url);
+    if (parsed && CONFIG.apiPattern.test(parsed.pathname)) {
+      window.__API_RECON_LOG__.add((method || 'GET').toUpperCase() + ' ' + parsed.pathname);
     }
   }
 
   function recordApiDetail(entry) {
     recordApi(entry.url, entry.method);
-    if (!CONFIG.recordDetail) return;
-    window.__API_RECON_DETAIL__.push(entry);
     if (entry.responseBody) extractApiUrlsFromText(entry.responseBody);
+    if (!CONFIG.recordDetail) return;
+    window.__API_RECON_DETAIL__.push({
+      method: entry.method,
+      url: sanitizeUrl(entry.url),
+      reqHeaders: headerNames(entry.reqHeaders),
+      reqBody: CONFIG.captureBodies ? redactText(entry.reqBody) : null,
+      status: entry.status,
+      responseBody: CONFIG.captureResponses ? redactText(entry.responseBody) : null,
+      source: entry.source,
+      blocked: entry.blocked || null,
+    });
   }
 
   function blocked(url) {
@@ -244,18 +312,31 @@
     if (s.match && !s._re) s._re = new RegExp(s.match);
   });
 
-  // --- fetch Hook ---
+  // --- fetch hook: API mutations and unapproved origins never leave the browser ---
   const rawFetch = window.fetch;
   window.fetch = async function (input, init) {
     const url = typeof input === 'string' ? input : (input && input.url) || '';
-    const method = ((init && init.method) || 'GET').toUpperCase();
-    const reqHeaders = (init && init.headers) || {};
-    const reqBody = init && init.body ? trunc(init.body) : null;
+    const method = ((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+    const reqHeaders = (init && init.headers) || (input && input.headers) || {};
+    const reqBody = init && init.body ? init.body : null;
+
+    if (!isApiRequest(url)) return rawFetch.apply(this, arguments);
 
     const mock = matchMock(url);
-    if (mock && !CONFIG.forward) {
-      recordApiDetail({ method: method, url: url, reqHeaders: reqHeaders, reqBody: reqBody, status: 200, responseBody: JSON.stringify(mock), source: 'mock' });
-      return new Response(JSON.stringify(mock), {
+    let blockedReason = '';
+    if (!isAllowedOrigin(url)) blockedReason = 'origin-not-allowed';
+    else if (!SAFE_METHODS.has(method)) blockedReason = 'mutation-method';
+    else if (!CONFIG.passThroughSafeReads) blockedReason = 'offline-stub';
+    else if (!CONFIG.egressConfirmed) blockedReason = 'egress-not-confirmed';
+    else if (mock) blockedReason = 'explicit-stub';
+
+    if (blockedReason) {
+      const bodyText = JSON.stringify(mock || fallbackBody(url));
+      recordApiDetail({
+        method, url, reqHeaders, reqBody, status: 200,
+        responseBody: bodyText, source: 'mock', blocked: blockedReason,
+      });
+      return new Response(bodyText, {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       });
@@ -267,12 +348,11 @@
     try { text = await clone.text(); } catch (e) { /* ignore */ }
 
     recordApiDetail({
-      method: method, url: url, reqHeaders: reqHeaders, reqBody: reqBody,
-      status: resp.status, responseBody: trunc(text), source: 'fetch',
+      method, url, reqHeaders, reqBody,
+      status: resp.status, responseBody: text, source: 'fetch',
     });
 
-    if (!tier.includes('L2') && !mock) return resp;
-
+    if (!tier.includes('L2')) return resp;
     const patched = patchJsonBody(text);
     if (patched !== text) {
       return new Response(patched, {
@@ -284,7 +364,7 @@
     return resp;
   };
 
-  // --- XHR Hook ---
+  // --- XHR hook: mirrors the fetch policy ---
   const rawOpen = XMLHttpRequest.prototype.open;
   const rawSend = XMLHttpRequest.prototype.send;
   const rawSetHeader = XMLHttpRequest.prototype.setRequestHeader;
@@ -299,8 +379,8 @@
   if (CONFIG.observe && CONFIG.observe.xhrHeaders) {
     XMLHttpRequest.prototype.setRequestHeader = function (name, value) {
       if (!this.__apiReconHeaders) this.__apiReconHeaders = {};
-      this.__apiReconHeaders[name] = value;
-      window.__API_RECON_OBSERVE__.headers.push({ name: name, url: this.__apiReconUrl });
+      this.__apiReconHeaders[name] = '[REDACTED]';
+      window.__API_RECON_OBSERVE__.headers.push({ name: name, url: sanitizeUrl(this.__apiReconUrl) });
       return rawSetHeader.apply(this, arguments);
     };
   }
@@ -309,11 +389,23 @@
     const xhr = this;
     const url = xhr.__apiReconUrl || '';
     const method = (xhr.__apiReconMethod || 'GET').toUpperCase();
-    const mock = matchMock(url);
 
-    if (mock && !CONFIG.forward) {
-      const bodyStr = JSON.stringify(mock);
-      recordApiDetail({ method: method, url: url, reqHeaders: xhr.__apiReconHeaders, reqBody: trunc(body), status: 200, responseBody: bodyStr, source: 'mock' });
+    if (!isApiRequest(url)) return rawSend.apply(this, arguments);
+
+    const mock = matchMock(url);
+    let blockedReason = '';
+    if (!isAllowedOrigin(url)) blockedReason = 'origin-not-allowed';
+    else if (!SAFE_METHODS.has(method)) blockedReason = 'mutation-method';
+    else if (!CONFIG.passThroughSafeReads) blockedReason = 'offline-stub';
+    else if (!CONFIG.egressConfirmed) blockedReason = 'egress-not-confirmed';
+    else if (mock) blockedReason = 'explicit-stub';
+
+    if (blockedReason) {
+      const bodyStr = JSON.stringify(mock || fallbackBody(url));
+      recordApiDetail({
+        method, url, reqHeaders: xhr.__apiReconHeaders, reqBody: body,
+        status: 200, responseBody: bodyStr, source: 'mock', blocked: blockedReason,
+      });
       setTimeout(function () {
         Object.defineProperty(xhr, 'readyState', { configurable: true, get: function () { return 4; } });
         Object.defineProperty(xhr, 'status', { configurable: true, get: function () { return 200; } });
@@ -328,9 +420,9 @@
     xhr.onreadystatechange = function () {
       if (xhr.readyState === 4) {
         recordApiDetail({
-          method: method, url: url, reqHeaders: xhr.__apiReconHeaders,
-          reqBody: trunc(body), status: xhr.status,
-          responseBody: trunc(xhr.responseText), source: 'xhr',
+          method, url, reqHeaders: xhr.__apiReconHeaders,
+          reqBody: body, status: xhr.status,
+          responseBody: xhr.responseText, source: 'xhr',
         });
         if (tier.includes('L2') && xhr.responseText) {
           try {

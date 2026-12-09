@@ -8,10 +8,10 @@ Every file in `scripts/` is a **reference template** and must be adapted to the 
 
 | Script | Common adjustments |
 |---|---|
-| `harvest_static.py` | endpoint regex, webpack/Vite manifest parsing, micro-frontend publicPath, retries/concurrency |
-| `runtime_harvest.js` | neutralize field names and success values, stub matching rules and body structure, routes source, WS recording, `waitUntil`/`routeTimeout`/`proxy` |
+| `harvest_static.py` | endpoint regex, webpack/Vite manifest parsing, approved static origins, retries/concurrency and explicit `--insecure` handling |
+| `runtime_harvest.js` | local stub structure, approved origins, safe-read pass-through, redaction, routes source, optional WS recording, `waitUntil`/`routeTimeout`/`proxy` |
 | `preload.js` | `loginPathRe`, L1 stubs, `neutralize.fields`, `apiPattern`, whether to enable L3, `recordDetail`, `observe.*`, `neutralizeVueRouter` |
-| `spider_mpa.py` | `--exclude` destructive links, cookie, depth/max, same-domain filtering |
+| `spider_mpa.py` | public same-origin crawl, destructive-link exclusions, depth/max and explicit `--insecure` handling |
 | `extract_route_map.py` | `routeMap` / `routeLink` regex, KEY naming pattern |
 | `build_perm_tree.py` | `userRouteAuth` parsing, `ROOTS`/`PREFIX_PARENT` hierarchy heuristics, stub outer field names |
 | `config.json` | single entry point for all the site-specific parameters above |
@@ -93,7 +93,7 @@ Read the consumer code to confirm how `getResultTree(tree, permissions)` filters
 {
   "baseUrl": "https://target/",
   "runtimeMode": "both",
-  "chromium": "/usr/bin/chromium",
+  "chromium": "/usr/local/bin/artex-chromium",
 
   "cookies": [
     { "name": "auth", "value": "b64json:{\"id\":1,\"username\":\"admin\",\"role\":\"admin\",\"func\":{},\"permissions\":[\"*\"]}" }
@@ -105,7 +105,12 @@ Read the consumer code to confirm how `getResultTree(tree, permissions)` filters
     "success": 0,
     "flags": { "success": true, "message": "ok" }
   },
-  "forward": true,
+  "passThroughSafeReads": false,
+  "egressConfirmed": false,
+  "allowedOrigins": [],
+  "insecureTLS": false,
+  "captureBodies": false,
+  "captureResponses": false,
   "loginUrlPattern": "/login",
   "apiPattern": "/api/|/rest/|/graphql",
 
@@ -146,20 +151,26 @@ Read the consumer code to confirm how `getResultTree(tree, permissions)` filters
   "routeTimeout": 12000,
   "proxy": "",
 
-  "captureResponses": true, "recordWs": true, "respMax": 600
+  "recordWs": false,
+  "allowWebSockets": false,
+  "bodyMax": 400,
+  "respMax": 600
 }
 ```
 
 Field notes:
 - `runtimeMode`: `depth` (Puppeteer), `coverage` (browser MCP), `both`
 - `cookies[].value` prefixes: `b64json:` → base64(JSON); `json:` → raw JSON; no prefix → literal
-- `forward: true` forwards real requests and rewrites the code fields; `false` means fully offline stubs
+- `passThroughSafeReads` defaults to false; when true, only GET/HEAD/OPTIONS may leave the browser
+- `allowedOrigins` contains only separately registered in-scope origins; the base URL origin is always included
+- depth mode requires an explicit `proxy`; coverage mode requires `egressConfirmed: true` after verifying the controlled browser uses ARTEX egress
+- mutation methods remain locally mocked even when safe-read pass-through is enabled
+- `captureBodies`, `captureResponses`, `recordWs`, `allowWebSockets` and `insecureTLS` are opt-in
+- captured query values and sensitive JSON keys are redacted; non-JSON bodies are omitted
 - `mockTier`: which tiers the preload enables in coverage mode, e.g. `L1+L2`, `L1+L2+L3`
 - `routes` comes from `routes.txt`; after forging menus the harness appends `<a href>` automatically
-- `captureResponses` / `recordWs` only take effect in depth mode
 - `waitUntil`: use `domcontentloaded` for large SPAs to avoid hanging on `networkidle2`
 - `routeTimeout`: per-route `page.goto` timeout (milliseconds)
-- `proxy`: Puppeteer `--proxy-server`; you can also set `HTTP_PROXY` / `HTTPS_PROXY`
 
 ### B1. Dual stub template (role_permissions + permissions/all)
 
@@ -205,7 +216,10 @@ Edit the `CONFIG` object at the top of `scripts/preload.js`, or replace it befor
 const CONFIG = {
   loginPathRe: /\/(login|signin)(\/|$|\?)/i,
   mockTier: 'L1+L2',
-  forward: true,
+  passThroughSafeReads: false,
+  allowedOrigins: [],
+  captureBodies: false,
+  captureResponses: false,
   recordDetail: true,
   extractUrlsFromResponse: true,
   neutralizeVueRouter: true,
@@ -272,8 +286,8 @@ grep -rhoaE '/api/[a-zA-Z0-9_./-]+' js | sort -u
 | Sidebar has items but subpages blank | The tree misses intermediate nodes, or codes disagree with `userRouteAuth` |
 | Every API redirects to login | Interceptor gate → confirm `neutralize`; nested fields need extended walk logic |
 | Zero WS frames | Subscribes only after user interaction; lengthen `perRouteMs` |
-| Empty response bodies | Real responses exist only with `forward: true` |
-| Chromium missing | Install chromium or set `config.chromium` / `CHROMIUM` |
+| Empty response bodies | Expected in offline-stub mode; approved safe-read samples require `passThroughSafeReads`, an ARTEX proxy and opt-in `captureResponses` |
+| Chromium missing | Rebuild the worker and verify `/usr/local/bin/artex-chromium`; do not download a browser during a task |
 | Many mocks but still bounces to login | Hooks too late or missing the `location.href` setter → document-start + preload |
 | Lists all empty | L3 empty arrays are normal; keep clicking tabs/settings/details |
 | Mistaking Redux actions for routes | Filter internal paths containing get/set/change/clear/toggle/upload |
@@ -281,7 +295,7 @@ grep -rhoaE '/api/[a-zA-Z0-9_./-]+' js | sort -u
 | URLs in responses but not in the log | Enable `extractUrlsFromResponse`; or extract manually from `__API_RECON_DETAIL__` |
 | Unknown Authorization header name | Enable `observe.xhrHeaders` or inspect request headers in DevTools |
 | runtime extremely slow / times out | Switch to `waitUntil: domcontentloaded`; lower `routeTimeout`; do not use `networkidle2` |
-| Proxy connection failed | Check `proxy` / env vars; Puppeteer and curl must use the same proxy port |
+| Proxy connection failed | Use the task-provided ARTEX egress proxy; do not fall back to direct connections |
 
 ---
 
@@ -290,18 +304,18 @@ grep -rhoaE '/api/[a-zA-Z0-9_./-]+' js | sort -u
 When the server validates sessions step by step (signed cookies that cannot be forged, server-rendered menus that cannot be stubbed), runtime gets stuck at the shell. Expected behavior:
 
 - **Static is enough for endpoint enumeration** — module paths are in the code
-- If authorization allows, run the same harness with a **real session**: `forward: true`, no neutralize needed, capturing real methods/params/responses
+- Do not switch this credential-free workflow to a real session. Record the limitation and request a separately authorized authenticated-testing workflow when required.
 
 ---
 
 ## H. Single-task checklist
 
 1. Confirm the authorized scope
-2. **Read** `scripts/harvest_static.py` → adjust for the target → run → review `api_static.txt`, `routes.txt`
+2. **Read** `scripts/harvest_static.py` → adjust for the target → run → review `api_static.txt`, `routes.txt`; add only separately approved origins with `--allow-origin` and use `--insecure` only for an approved self-signed target
 3. **Phase 1b**: path anchor window expansion + binding layer → `param_candidates.json` (section J)
 4. Reverse-engineer A1/A2/A3 → write a site-specific `config.json`
 5. **Read and adjust** `runtime_harvest.js` / `preload.js` before executing
-6. `runtimeMode=depth`: `npm ci --ignore-scripts` (installs the versions in `package-lock.json`) → run the adjusted harvest script
+6. `runtimeMode=depth`: use the worker-baked locked runtime and `artex-chromium`; never run npm during the task
 7. `runtimeMode=coverage/both`: inject the adjusted preload at document-start → browser MCP dynamic enumeration + **parameter trigger matrix**
 8. Modules do not render → **section I permission-tree restoration** → patch stubs → rerun
 9. Multi-sample parameter diff + error-driven inference → `params_merged.json`

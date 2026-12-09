@@ -1,11 +1,11 @@
 ---
 name: api-recon
-description: Invoke this skill when collecting a website's API endpoints.
+description: "Use for authorized frontend and API-surface reconnaissance of web applications, including static JavaScript endpoint extraction, route discovery, parameter mapping, credential-free SPA rendering, controlled browser coverage and safe request observation. Defaults to local response stubs, blocks mutation methods and requires ARTEX egress controls for approved read-only pass-through."
 ---
 
 # API Recon (frontend API reconnaissance)
 
-Under an **authorized** engagement, discover as completely as possible: **backend APIs** (paths, methods, parameters, response bodies), **frontend routes**, and **UI feature trigger points** (tabs, modals, table actions, etc.).
+Under an **authorized** engagement, discover as completely as possible: **backend APIs** (paths, methods, parameters and optional redacted response samples), **frontend routes**, and **UI feature trigger points** (tabs, modals, table actions, etc.).
 
 ---
 
@@ -19,7 +19,7 @@ This skill **only performs API / parameter-surface reconnaissance**; it is not t
 |---|---|---|
 | **Target** | Enumerate paths, methods, parameters, routes, UI trigger points | SQLi/XSS/privilege-escalation/brute-force/fuzz vulnerabilities, modified-packet attacks, destructive operations |
 | **Auth** | Hook + stub/mock to bypass the **client-side** login gate | Asking the user for or guessing credentials; attempting real login form submissions |
-| **Runtime** | Hook endpoints without credentials and use mock responses to get the SPA into its post-login shell | Flows that require a real backend session to continue |
+| **Runtime** | Hook endpoints without credentials and use local mock responses to render the SPA shell | Real login, mutation replay, unapproved origins or traffic outside the ARTEX egress proxy |
 
 ### Credential-free dynamic analysis (Phase 3 default)
 
@@ -28,7 +28,7 @@ This skill **only performs API / parameter-surface reconnaissance**; it is not t
 3. Keep the frontend rendering post-login pages even without a backend or under 401s, thereby triggering more XHR/fetch/WebSocket traffic;
 4. **Empty data, blank tables, and placeholder UI are all expected** — do not switch to real login or vulnerability testing over them.
 
-**In one sentence**: use mocks to pry open frontend routes and component mounting and **record outbound requests only**; what the backend returns does not matter — what matters is **which other endpoints the frontend still calls**.
+**In one sentence**: use mocks to render frontend routes and **record attempted API calls without sending mutations**; what matters is which endpoints the frontend tries to call.
 
 ### Hard process prohibitions
 
@@ -39,8 +39,10 @@ This skill **only performs API / parameter-surface reconnaissance**; it is not t
 | Repeating the same grep/command after ≥2 failures | Switch strategy: read tool_logs, adjust harvest, consult reference |
 | Skipping gates A/B and running the originals straight from `scripts/` | Copy into OUTDIR and adapt to the target |
 | Real usernames/passwords, OTP, OAuth and other authentication | stub/mock (see above) |
-| Skipping stubs "to get real data" and running privilege-escalation/injection tests | Record outbound only; that is the recon boundary |
-| Irreversible operations such as deletion, exporting sensitive data, or bulk writes | Same for clicks during coverage |
+| Skipping stubs "to get real data" and running privilege-escalation/injection tests | Keep local stubs; enable safe-read pass-through only with explicit scope and proxy controls |
+| Setting legacy `forward` or allowing mutation methods to pass through | Use `passThroughSafeReads`; POST/PUT/PATCH/DELETE remain locally blocked |
+| Adding an origin merely because the application references it | Add only separately registered and approved origins to `allowedOrigins` |
+| Irreversible operations such as deletion, exporting sensitive data, or bulk writes | Do not activate those controls during coverage |
 | Claiming all pages and endpoints are captured before runtime + dynamic enumeration complete | See "Definition of done" or note limitations |
 | Claiming full parameter coverage before the parameter trigger matrix + diff are done | Phase 3b matrix + Phase 5 diff |
 | Inferring required/optional from a single runtime sample | Multi-sample diff or validation rules / error-driven inference |
@@ -52,11 +54,11 @@ This skill **only performs API / parameter-surface reconnaissance**; it is not t
 | Layer | Output | Limits |
 |---|---|---|
 | **Static** (JS bundle) | Full endpoint paths, draft routes, payload-assembly field candidates | No HTTP methods; parameters need Phase 1b; misses runtime-assembled URLs |
-| **Runtime** (live session) | Methods + bodies + responses + dynamic URLs + WS/SSE; multi-sample diff fills in parameters | Pages must actually render before requests fire; a single sample cannot settle required/optional |
+| **Runtime** (browser session) | Attempted methods, redacted paths, optional redacted bodies/responses and dynamic routes | Mutations are locally blocked; responses and bodies are opt-in; a single sample cannot settle required/optional |
 
 | Run mode | Engine | Best for |
 |---|---|---|
-| **depth** | `runtime_harvest.js` (Puppeteer) | API inventory, METHOD/params/response bodies, WS/SSE, reproducible batch runs |
+| **depth** | `runtime_harvest.js` (Puppeteer) | Reproducible API inventory with local stubs and optional approved safe-read sampling |
 | **coverage** | browser + `preload.js` | Clicking tabs/modals/tables for deeper feature coverage |
 | **both** | depth then coverage | Most complete, most time-consuming |
 
@@ -85,7 +87,7 @@ Recon may only be declared complete when all of the following hold:
 
 | Gate | When | Reference script → OUTDIR copy | Commonly required edits |
 |---|---|---|---|
-| **A (static)** | After Phase 0, before the **first** harvest/spider run | `harvest_static.py` / `spider_mpa.py` | **Most sites run fine with the default regex**; only adjust the endpoint regex, webpack/Vite `publicPath`, or MPA exclude/cookie when the manifest/dialect does not match |
+| **A (static)** | After Phase 0, before the **first** harvest/spider run | `harvest_static.py` / `spider_mpa.py` | **Most sites run fine with the default regex**; only adjust the endpoint regex, webpack/Vite `publicPath`, or MPA exclude/depth settings when the manifest or dialect does not match |
 | **B (runtime)** | After Phase 2, before running depth/coverage | `runtime_harvest.js` / `preload.js` + `config.json` | Cookie/localStorage keys, neutralized success values, stubs, login regex, API prefix, hash/history routing |
 
 **Mandatory SPA ordering** (not swappable; phase numbers take precedence over "explore first, script later"):
@@ -148,7 +150,7 @@ Fetch the entry HTML and **create `OUTDIR`** (do not modify the skill's `scripts
 - **MPA**: SSR + `<form>`, no endpoint bundle → after gate A:
 
 ```bash
-python3 recon/spider_mpa.py <BASE_URL> <OUTDIR> [--cookie "session=..."] [--max 300] [--depth 5] [--exclude "logout|delete|destroy"]
+python3 recon/spider_mpa.py <BASE_URL> <OUTDIR> [--max 300] [--depth 5] [--exclude "logout|delete|destroy"]
 ```
 
 Produces `forms.txt`, `links.txt`, `api_inline.txt`. For an SPA, if forms ≈ 0 → switch to Phase 1.
@@ -161,6 +163,9 @@ Follow [Scripts and gates](#scripts-and-gates) · [Tooling and output constraint
 
 ```bash
 python3 recon/harvest_static.py <BASE_URL> <OUTDIR>
+# Add only separately approved static origins:
+#   --allow-origin https://static.example.test
+# Use --insecure only for an approved self-signed target.
 ```
 
 harvest: parse HTML scripts → webpack/Vite manifest → download all lazy chunks → produce `js/`, `api_static.txt`, `routes.txt`, `chunkmap.txt`.
@@ -290,13 +295,19 @@ Set `"runtimeMode": "depth" | "coverage" | "both"` in `config.json` (template in
 | L2 negative fix-up | All JSON responses | Not-logged-in code → success |
 | L3 fallback | `/api` etc. not matched by L1 | Empty success body to pry open the UI |
 
-- **depth**: fake auth + `forward` to patch business codes + `stubs`; iterate `routes` (hash/history); produce `runtime_api.json`
-- **coverage**: inject `preload.js` at **document-start** (CDP `addScriptToEvaluateOnNewDocument` or a Userscript)
+- **depth**: fake client state plus local `stubs`; iterate `routes` and produce `runtime_api.json`.
+- **coverage**: inject `preload.js` at **document-start** and interact only with reversible UI elements.
+- Both modes locally stub API calls by default.
+- `POST`, `PUT`, `PATCH`, `DELETE` and other mutation methods are always blocked by the supplied helpers.
+- `passThroughSafeReads: true` permits only `GET`, `HEAD` and `OPTIONS`. Depth mode requires an explicit ARTEX proxy; coverage mode also requires `egressConfirmed: true`. Both remain restricted to `baseUrl` plus separately approved `allowedOrigins`.
+- `captureBodies`, `captureResponses`, `recordWs`, `allowWebSockets` and `insecureTLS` are opt-in.
+- Legacy `forward` configuration fails closed.
 
 Verify: `window.__API_RECON_PRELOAD__` exists; business paths do not fall back to `/login`.
 
+The worker already contains the locked Puppeteer runtime and browser; do not run npm during a task:
+
 ```bash
-cd recon && npm ci --ignore-scripts
 node runtime_harvest.js config.json
 ```
 
@@ -305,7 +316,7 @@ node runtime_harvest.js config.json
 1. Main nav/sidebar — click each item, wait 1–3s for the network
 2. Tabs — `role=tab`, `.ant-tabs-tab`
 3. Tables — first-row view/edit/detail
-4. Toolbars — export, filter, create (**avoid irreversible deletes**)
+4. Toolbars — use reversible filters and views; do not activate create, export, delete or bulk-action controls
 5. On entering each module — merge APIs/routes
 6. SPA — controlled `pushState` for paths not covered by `routes.txt` (forbidden for MPA)
 
@@ -392,7 +403,7 @@ Suggested `site_map.json` structure:
   "site": "https://example.com",
   "runtimeMode": "both",
   "appType": "vue-spa",
-  "routeGuardStrategy": ["nav-neutralize", "L1-auth", "L2-patch", "forward"],
+  "routeGuardStrategy": ["nav-neutralize", "L1-auth", "L2-patch", "offline-stub"],
   "apisFromStatic": [],
   "apisFromRuntime": [],
   "apis": [],

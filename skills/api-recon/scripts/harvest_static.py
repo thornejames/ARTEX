@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-harvest_static.py <BASE_URL> <OUTDIR>
+harvest_static.py <BASE_URL> <OUTDIR> [--allow-origin ORIGIN] [--insecure]
 
 Reference template — not a turnkey product. Adjust for the target site before running; common changes:
   - extract_endpoints regex (endpoint dialect)
@@ -14,18 +14,21 @@ Static SPA bundle harvester. Framework-agnostic; tuned for webpack + Vite.
      micro-frontend runtimes, each with its own publicPath.
   3. Extract API endpoints and route paths from all downloaded JS.
 
-Stdlib only. TLS verification is disabled (recon against self-signed/internal hosts).
+Stdlib only. TLS verification is enabled by default; --insecure is an explicit opt-in for an approved self-signed target.
 """
-import sys, os, re, ssl, json, urllib.request, urllib.parse
+import sys, os, re, ssl, json, argparse, urllib.request, urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 
-CTX = ssl.create_default_context(); CTX.check_hostname = False; CTX.verify_mode = ssl.CERT_NONE
+CTX = ssl.create_default_context()
+ALLOWED_ORIGINS = set()
 UA = "Mozilla/5.0 (spa-api-recon)"
 
 def fetch(url, binary=False):
     try:
         req = urllib.request.Request(url, headers={"User-Agent": UA})
         with urllib.request.urlopen(req, context=CTX, timeout=25) as r:
+            if ALLOWED_ORIGINS and origin_of(r.geturl()) not in ALLOWED_ORIGINS:
+                return (b"" if binary else ""), 0
             data = r.read()
             return (data if binary else data.decode("utf-8", "ignore")), r.status
     except Exception as e:
@@ -112,27 +115,50 @@ def extract_routes(js_text):
 
 # ---- main -------------------------------------------------------------------
 def main():
-    if len(sys.argv) < 3:
-        print("usage: harvest_static.py <BASE_URL> <OUTDIR>"); sys.exit(1)
-    base, outdir = sys.argv[1], sys.argv[2]
-    if not base.startswith("http"): base = "https://" + base
+    ap = argparse.ArgumentParser()
+    ap.add_argument("base")
+    ap.add_argument("outdir")
+    ap.add_argument("--allow-origin", action="append", default=[],
+                    help="additional separately approved origin, e.g. https://static.example.com")
+    ap.add_argument("--insecure", action="store_true",
+                    help="disable TLS verification for an approved self-signed target")
+    args = ap.parse_args()
+
+    base = args.base if args.base.startswith("http") else "https://" + args.base
+    outdir = args.outdir
+    origin = origin_of(base)
+    global ALLOWED_ORIGINS
+    ALLOWED_ORIGINS = {origin}
+    for item in args.allow_origin:
+        candidate = item if item.startswith("http") else "https://" + item
+        ALLOWED_ORIGINS.add(origin_of(candidate))
+    if args.insecure:
+        CTX.check_hostname = False
+        CTX.verify_mode = ssl.CERT_NONE
+
     jsdir = os.path.join(outdir, "js"); os.makedirs(jsdir, exist_ok=True)
 
     print(f"[*] entry: {base}")
+    print(f"[*] allowed origins: {', '.join(sorted(ALLOWED_ORIGINS))}")
     html, status = fetch(base)
     open(os.path.join(outdir, "index.html"), "w").write(html)
-    origin = origin_of(base)
-
     # initial scripts from HTML
     srcs = set(re.findall(r'<script[^>]+src="([^"]+\.js[^"]*)"', html))
     srcs |= set(re.findall(r'(?:src|href)="([^"]*\.js)"', html))
     seed = set()
     for s in srcs:
-        seed.add(s if s.startswith("http") else urllib.parse.urljoin(base, s))
+        candidate = s if s.startswith("http") else urllib.parse.urljoin(base, s)
+        if origin_of(candidate) in ALLOWED_ORIGINS:
+            seed.add(candidate)
+        else:
+            print(f"[scope] skipped script outside allowed origins: {candidate}")
     print(f"[*] {len(seed)} scripts referenced in HTML")
 
     have = {}  # url -> local path
     def dl(url):
+        if origin_of(url) not in ALLOWED_ORIGINS:
+            print(f"[scope] skipped chunk outside allowed origins: {url}")
+            return None
         fn = os.path.basename(urllib.parse.urlparse(url).path)
         if not fn.endswith(".js"): return None
         lp = os.path.join(jsdir, fn)
