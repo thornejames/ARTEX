@@ -1,139 +1,65 @@
-# Tracing
+# Controlled Tracing
 
-Capture detailed execution traces for debugging and analysis. Traces include DOM snapshots, screenshots, network activity, and console logs.
+Playwright traces can contain DOM snapshots, screenshots, console output, request and response headers, bodies, cookies, tokens and every value typed into the page. Treat a trace as a sensitive evidence archive.
 
-## Basic Usage
+## Use only when necessary
 
-```bash
-# Start trace recording
-playwright-cli tracing-start
+Prefer targeted snapshots, request metadata or screenshots. Start tracing only when:
 
-# Perform actions
-playwright-cli open https://example.com
-playwright-cli click e1
-playwright-cli fill e2 "test"
+- the operator approved trace capture;
+- the target and workflow are in scope;
+- authentication and personal-data exposure are understood;
+- the trace path is inside the protected task workspace;
+- retention and cleanup are defined.
 
-# Stop trace recording
-playwright-cli tracing-stop
-```
+Never trace credential entry, payment information, private keys, recovery codes or unrelated user data.
 
-## Trace Output Files
-
-When you start tracing, Playwright creates a `traces/` directory with several files:
-
-### `trace-{timestamp}.trace`
-
-**Action log** - The main trace file containing:
-- Every action performed (clicks, fills, navigations)
-- DOM snapshots before and after each action
-- Screenshots at each step
-- Timing information
-- Console messages
-- Source locations
-
-### `trace-{timestamp}.network`
-
-**Network log** - Complete network activity:
-- All HTTP requests and responses
-- Request headers and bodies
-- Response headers and bodies
-- Timing (DNS, connect, TLS, TTFB, download)
-- Resource sizes
-- Failed requests and errors
-
-### `resources/`
-
-**Resources directory** - Cached resources:
-- Images, fonts, stylesheets, scripts
-- Response bodies for replay
-- Assets needed to reconstruct page state
-
-## What Traces Capture
-
-| Category | Details |
-|----------|---------|
-| **Actions** | Clicks, fills, hovers, keyboard input, navigations |
-| **DOM** | Full DOM snapshot before/after each action |
-| **Screenshots** | Visual state at each step |
-| **Network** | All requests, responses, headers, bodies, timing |
-| **Console** | All console.log, warn, error messages |
-| **Timing** | Precise timing for each operation |
-
-## Use Cases
-
-### Debugging Failed Actions
+## Protected workflow
 
 ```bash
-playwright-cli tracing-start
-playwright-cli open https://app.example.com
+install -d -m 0700 <workspace>/traces
+umask 077
 
-# This click fails - why?
-playwright-cli click e5
-
-playwright-cli tracing-stop
-# Open trace to see DOM state when click was attempted
+playwright-cli -s=<task-session> tracing-start
+# Reproduce only the approved minimal workflow.
+playwright-cli -s=<task-session> tracing-stop
 ```
 
-### Analyzing Performance
+Immediately identify the generated files and restrict access:
 
 ```bash
-playwright-cli tracing-start
-playwright-cli open https://slow-site.com
-playwright-cli tracing-stop
-
-# View network waterfall to identify slow resources
+find <workspace>/traces -type f -maxdepth 2 -print
+chmod -R go-rwx <workspace>/traces
 ```
 
-### Capturing Evidence
+If the CLI writes under its session directory, move only the exact trace artifacts into the protected workspace after resolving their paths.
 
-```bash
-# Record a complete user flow for documentation
-playwright-cli tracing-start
+## Review before retention
 
-playwright-cli open https://app.example.com/checkout
-playwright-cli fill e1 "4111111111111111"
-playwright-cli fill e2 "12/25"
-playwright-cli fill e3 "123"
-playwright-cli click e4
+Assume the trace contains secrets until reviewed. Check for:
 
-playwright-cli tracing-stop
-# Trace shows exact sequence of events
-```
+- authorization and cookie headers;
+- tokens in URLs or storage;
+- request and response bodies;
+- usernames, email addresses and personal information;
+- screenshots of unrelated records;
+- console messages containing secrets.
 
-## Trace vs Video vs Screenshot
+Do not attach an unreviewed trace to a report or ticket. Prefer a redacted screenshot or textual extract for final evidence.
 
-| Feature | Trace | Video | Screenshot |
-|---------|-------|-------|------------|
-| **Format** | .trace file | .webm video | .png/.jpeg image |
-| **DOM inspection** | Yes | No | No |
-| **Network details** | Yes | No | No |
-| **Step-by-step replay** | Yes | Continuous | Single frame |
-| **File size** | Medium | Large | Small |
-| **Best for** | Debugging | Demos | Quick capture |
+## Evidence limitations
 
-## Best Practices
+A trace records browser-visible behavior. It does not by itself prove server-side authorization, privilege escalation or data access beyond what the captured requests and responses demonstrate.
 
-### 1. Start Tracing Before the Problem
+Record:
 
-```bash
-# Trace the entire flow, not just the failing step
-playwright-cli tracing-start
-playwright-cli open https://example.com
-# ... all steps leading to the issue ...
-playwright-cli tracing-stop
-```
+- session and approved target;
+- UTC timestamp;
+- exact minimal reproduction;
+- trace filename and hash;
+- redactions or excluded content;
+- retention and cleanup status.
 
-### 2. Clean Up Old Traces
+## Cleanup
 
-Traces can consume significant disk space:
-
-```bash
-# Remove traces older than 7 days
-find .playwright-cli/traces -mtime +7 -delete
-```
-
-## Limitations
-
-- Traces add overhead to automation
-- Large traces can consume significant disk space
-- Some dynamic content may not replay perfectly
+Close the session and remove unneeded exact trace files according to the engagement retention policy. Never use an unbounded `find ... -delete` against a shared workspace.
