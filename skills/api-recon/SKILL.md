@@ -299,7 +299,7 @@ Set `"runtimeMode": "depth" | "coverage" | "both"` in `config.json` (template in
 - **coverage**: inject `preload.js` at **document-start** and interact only with reversible UI elements.
 - Both modes locally stub API calls by default.
 - `POST`, `PUT`, `PATCH`, `DELETE` and other mutation methods are always blocked by the supplied helpers.
-- `passThroughSafeReads: true` permits only `GET`, `HEAD` and `OPTIONS`, requires an explicit ARTEX proxy and remains restricted to `baseUrl` plus separately approved `allowedOrigins`.
+- `passThroughSafeReads: true` permits only `GET`, `HEAD` and `OPTIONS`. Depth mode requires an explicit ARTEX proxy; coverage mode also requires `egressConfirmed: true`. Both remain restricted to `baseUrl` plus separately approved `allowedOrigins`.
 - `captureBodies`, `captureResponses`, `recordWs`, `allowWebSockets` and `insecureTLS` are opt-in.
 - Legacy `forward` configuration fails closed.
 
