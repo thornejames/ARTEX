@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-spider_mpa.py <BASE_URL> <OUTDIR> [--cookie "k=v; k2=v2"] [--max 200] [--depth 4]
+spider_mpa.py <BASE_URL> <OUTDIR> [--max 200] [--depth 4] [--insecure]
 
-Reference template — not a turnkey product. Adjust --exclude, cookie, depth/max and other same-domain policies for the target before running.
+Reference template — not a turnkey product. Adjust --exclude, depth/max and other same-origin policies for the target before running.
 
 Fallback for NON-SPA targets (traditional server-rendered MPAs: Django/Rails/PHP/
 JSP, classic admin panels). When there is no JS endpoint bundle, the API surface
@@ -12,22 +12,34 @@ the same origin and extracts:
   - links.txt : every same-origin URL reached
   - api_inline.txt : url-ish strings found in inline <script> / onclick (fetch/ajax)
 
-Stdlib only. Same-origin, bounded, polite. Provide --cookie for an authed crawl.
+Stdlib only. Public, same-origin, bounded and polite. Authenticated crawling belongs in a separately authorized workflow.
 """
 import sys, os, re, ssl, argparse, urllib.request, urllib.parse, time
 from html.parser import HTMLParser
 from collections import deque
 
-CTX = ssl.create_default_context(); CTX.check_hostname = False; CTX.verify_mode = ssl.CERT_NONE
+CTX = ssl.create_default_context()
+ALLOWED_ORIGIN = ""
 UA = "Mozilla/5.0 (spa-api-recon spider)"
 SKIP_EXT = re.compile(r'\.(css|png|jpe?g|gif|svg|ico|woff2?|ttf|pdf|zip|mp4|webp|js)(\?|$)', re.I)
 API_HINT = re.compile(r'/(?:api|rest|service|ajax|action|do|rpc|graphql|v\d|admin|backend)\b', re.I)
 
-def fetch(url, cookie):
+def origin_of(url):
+    p = urllib.parse.urlparse(url)
+    return f"{p.scheme}://{p.netloc}"
+
+def redact_url(url):
+    p = urllib.parse.urlsplit(url)
+    query = urllib.parse.parse_qsl(p.query, keep_blank_values=True)
+    redacted = urllib.parse.urlencode([(key, "[REDACTED]") for key, _ in query])
+    return urllib.parse.urlunsplit((p.scheme, p.netloc, p.path, redacted, ""))
+
+def fetch(url):
     h = {"User-Agent": UA}
-    if cookie: h["Cookie"] = cookie
     try:
         with urllib.request.urlopen(urllib.request.Request(url, headers=h), context=CTX, timeout=20) as r:
+            if ALLOWED_ORIGIN and origin_of(r.geturl()) != ALLOWED_ORIGIN:
+                return "", ""
             ct = r.headers.get("Content-Type", "")
             if "html" not in ct and "xml" not in ct: return "", ct
             return r.read().decode("utf-8", "ignore"), ct
@@ -67,13 +79,20 @@ class Page(HTMLParser):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("base"); ap.add_argument("outdir")
-    ap.add_argument("--cookie", default=""); ap.add_argument("--max", type=int, default=200)
+    ap.add_argument("--max", type=int, default=200)
     ap.add_argument("--depth", type=int, default=4); ap.add_argument("--delay", type=float, default=0.1)
+    ap.add_argument("--insecure", action="store_true",
+                    help="disable TLS verification for an approved self-signed target")
     ap.add_argument("--include", default=""); ap.add_argument("--exclude", default="logout|signout|delete|remove|destroy")
     args = ap.parse_args()
     base = args.base if args.base.startswith("http") else "https://" + args.base
     os.makedirs(args.outdir, exist_ok=True)
-    origin = "{0.scheme}://{0.netloc}".format(urllib.parse.urlparse(base))
+    origin = origin_of(base)
+    global ALLOWED_ORIGIN
+    ALLOWED_ORIGIN = origin
+    if args.insecure:
+        CTX.check_hostname = False
+        CTX.verify_mode = ssl.CERT_NONE
     inc = re.compile(args.include) if args.include else None
     exc = re.compile(args.exclude, re.I) if args.exclude else None
 
@@ -82,23 +101,25 @@ def main():
     n = 0
     while q and n < args.max:
         url, d = q.popleft(); n += 1
-        html, ct = fetch(url, args.cookie)
+        html, ct = fetch(url)
         if args.delay: time.sleep(args.delay)
         if not html: continue
         p = Page()
         try: p.feed(html)
         except Exception: pass
-        links.add(url.replace(origin, "") or "/")
+        links.add(redact_url(url).replace(origin, "") or "/")
         for f in p.forms:
             act = urllib.parse.urljoin(url, f["action"] or url)
-            key = f["method"] + " " + act.replace(origin, "")
+            if origin_of(act) != origin:
+                continue
+            key = f["method"] + " " + redact_url(act).replace(origin, "")
             forms.setdefault(key, set()).update(f["params"])
         for s in p.inline: inline.add(s)
         if d < args.depth:
             for href in p.links:
                 if href.startswith(("mailto:", "tel:", "javascript:", "#")): continue
                 nxt = urllib.parse.urljoin(url, href).split("#")[0]
-                if not nxt.startswith(origin): continue
+                if origin_of(nxt) != origin: continue
                 if SKIP_EXT.search(nxt): continue
                 if exc and exc.search(nxt): continue
                 if inc and not inc.search(nxt): continue
@@ -116,8 +137,7 @@ def main():
     print(f"[+] forms (endpoints): {len(forms)}  -> forms.txt")
     print(f"[+] inline ajax urls:  {len(inline)} -> api_inline.txt")
     print(f"[+] pages reached:     {len(links)} -> links.txt")
-    if not args.cookie:
-        print("[i] no --cookie: only public pages crawled. Pass an authed session cookie for the full surface.")
+    print("[i] public pages only; authenticated crawling requires a separate approved workflow.")
 
 if __name__ == "__main__":
     main()
