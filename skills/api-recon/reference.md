@@ -106,6 +106,7 @@ Read the consumer code to confirm how `getResultTree(tree, permissions)` filters
     "flags": { "success": true, "message": "ok" }
   },
   "passThroughSafeReads": false,
+  "egressConfirmed": false,
   "allowedOrigins": [],
   "insecureTLS": false,
   "captureBodies": false,
@@ -162,7 +163,7 @@ Field notes:
 - `cookies[].value` prefixes: `b64json:` → base64(JSON); `json:` → raw JSON; no prefix → literal
 - `passThroughSafeReads` defaults to false; when true, only GET/HEAD/OPTIONS may leave the browser
 - `allowedOrigins` contains only separately registered in-scope origins; the base URL origin is always included
-- `passThroughSafeReads` requires an explicit `proxy` value for the ARTEX egress proxy
+- depth mode requires an explicit `proxy`; coverage mode requires `egressConfirmed: true` after verifying the controlled browser uses ARTEX egress
 - mutation methods remain locally mocked even when safe-read pass-through is enabled
 - `captureBodies`, `captureResponses`, `recordWs`, `allowWebSockets` and `insecureTLS` are opt-in
 - captured query values and sensitive JSON keys are redacted; non-JSON bodies are omitted
