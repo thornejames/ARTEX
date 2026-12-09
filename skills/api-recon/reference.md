@@ -8,10 +8,10 @@ Every file in `scripts/` is a **reference template** and must be adapted to the 
 
 | Script | Common adjustments |
 |---|---|
-| `harvest_static.py` | endpoint regex, webpack/Vite manifest parsing, micro-frontend publicPath, retries/concurrency |
+| `harvest_static.py` | endpoint regex, webpack/Vite manifest parsing, approved static origins, retries/concurrency and explicit `--insecure` handling |
 | `runtime_harvest.js` | local stub structure, approved origins, safe-read pass-through, redaction, routes source, optional WS recording, `waitUntil`/`routeTimeout`/`proxy` |
 | `preload.js` | `loginPathRe`, L1 stubs, `neutralize.fields`, `apiPattern`, whether to enable L3, `recordDetail`, `observe.*`, `neutralizeVueRouter` |
-| `spider_mpa.py` | `--exclude` destructive links, cookie, depth/max, same-domain filtering |
+| `spider_mpa.py` | public same-origin crawl, destructive-link exclusions, depth/max and explicit `--insecure` handling |
 | `extract_route_map.py` | `routeMap` / `routeLink` regex, KEY naming pattern |
 | `build_perm_tree.py` | `userRouteAuth` parsing, `ROOTS`/`PREFIX_PARENT` hierarchy heuristics, stub outer field names |
 | `config.json` | single entry point for all the site-specific parameters above |
@@ -310,7 +310,7 @@ When the server validates sessions step by step (signed cookies that cannot be f
 ## H. Single-task checklist
 
 1. Confirm the authorized scope
-2. **Read** `scripts/harvest_static.py` → adjust for the target → run → review `api_static.txt`, `routes.txt`
+2. **Read** `scripts/harvest_static.py` → adjust for the target → run → review `api_static.txt`, `routes.txt`; add only separately approved origins with `--allow-origin` and use `--insecure` only for an approved self-signed target
 3. **Phase 1b**: path anchor window expansion + binding layer → `param_candidates.json` (section J)
 4. Reverse-engineer A1/A2/A3 → write a site-specific `config.json`
 5. **Read and adjust** `runtime_harvest.js` / `preload.js` before executing
