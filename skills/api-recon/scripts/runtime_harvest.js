@@ -49,7 +49,7 @@ function loadCfg(p) {
   c.chromium = c.chromium || process.env.CHROMIUM || '/usr/local/bin/artex-chromium';
   c.neutralize = c.neutralize || { fields: ['response_code', 'code', 'errno', 'ret', 'status'], success: 0, flags: { success: true } };
   if (Object.prototype.hasOwnProperty.call(c, 'forward')) {
-    throw new Error('config.forward was removed because it could replay mutation requests; use passThroughSafeReads');
+    throw new Error('legacy forwarding was removed because it could replay mutation requests; use passThroughSafeReads');
   }
   c.passThroughSafeReads = c.passThroughSafeReads === true;
   c.allowedOrigins = Array.isArray(c.allowedOrigins) ? c.allowedOrigins : [];
