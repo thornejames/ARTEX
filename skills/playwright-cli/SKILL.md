@@ -93,7 +93,7 @@ command -v playwright-cli
 playwright-cli --version
 ```
 
-Do not upgrade the CLI during the task.
+The ARTEX Dockerfile pins the bundled CLI to `@playwright/cli@0.1.25`. Do not install or upgrade the CLI during the task.
 
 ### 3. Start an isolated session
 
