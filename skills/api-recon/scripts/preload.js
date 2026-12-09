@@ -14,6 +14,7 @@
     loginPathRe: /\/(login|signin)(\/|$|\?)/i,
     mockTier: 'L1+L2',
     passThroughSafeReads: false,
+    egressConfirmed: false,
     allowedOrigins: [],
     captureBodies: false,
     captureResponses: false,
@@ -326,6 +327,7 @@
     if (!isAllowedOrigin(url)) blockedReason = 'origin-not-allowed';
     else if (!SAFE_METHODS.has(method)) blockedReason = 'mutation-method';
     else if (!CONFIG.passThroughSafeReads) blockedReason = 'offline-stub';
+    else if (!CONFIG.egressConfirmed) blockedReason = 'egress-not-confirmed';
     else if (mock) blockedReason = 'explicit-stub';
 
     if (blockedReason) {
@@ -395,6 +397,7 @@
     if (!isAllowedOrigin(url)) blockedReason = 'origin-not-allowed';
     else if (!SAFE_METHODS.has(method)) blockedReason = 'mutation-method';
     else if (!CONFIG.passThroughSafeReads) blockedReason = 'offline-stub';
+    else if (!CONFIG.egressConfirmed) blockedReason = 'egress-not-confirmed';
     else if (mock) blockedReason = 'explicit-stub';
 
     if (blockedReason) {
