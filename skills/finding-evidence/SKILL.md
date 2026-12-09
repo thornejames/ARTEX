@@ -11,6 +11,15 @@ ARTEX separates **facts** from **findings** and requires proof. Read
 `intercept`/`guard` approval layer, or target safety. A reported issue is **not** a confirmed
 vulnerability until proven.
 
+## Scope and evidence handling
+
+- Use captures and recorded activity available to the current task. If evidence is missing,
+  record the limitation as a fact. Any new traffic or retest must use ARTEX's task egress
+  and stay within registered scope and existing approvals. Stop at a scope or approval block.
+- Keep raw captures in ARTEX. Choose the shortest complete proof lines that contain no secrets
+  or unnecessary personal data. If a safe exact quote is unavailable, omit the quote and leave
+  the report unverified. Redact summaries and exports separately from server-bound snapshots.
+
 ## Facts vs findings
 
 - **`record_fact`** — exploration knowledge, including **negative** results, `hypothesis`,
@@ -42,9 +51,10 @@ vulnerability until proven.
   editing; conflicts = **`ErrEvidenceConflict`**; refetch and retry. Don't edit snapshots.
 - **`update_finding_report`** writes the detailed report; **`evidence_quotes` must be exact lines
   from bound `proof`/`verification` response bodies**, verbatim after whitespace normalization.
-  Pass current **`evidence_version`**; report version resets on evidence change
-  (`report_evidence_version`); `ReportStale` → re-write. Set **PoE level** + **verification**
-  honestly. `update_finding_report` is not `report_finding`; it does not create evidence.
+  Pass the current **`evidence_version`**. When bindings change, re-read the current captures,
+  re-evaluate the claim, and update the report against the new version. Set **PoE level** to the
+  observed impact. Level 3 is the minimum for verification and exact quotes are required.
+  `update_finding_report` does not create evidence.
 - **`docs/vulnerability-traffic-evidence.md`:** no fabricated evidence; `traffic_refs` reference
   must point at complete captured traffic; rewritten-by-proxy provenance preserved; snapshot id =
   hash of exact bytes + metadata; fail on mismatch. **Rewritten requests are not target truth**;
@@ -54,9 +64,11 @@ vulnerability until proven.
 
 - **`prove_goal(goal_id, evidence_id, reason)`** — evidence must be in **this task**; not
   `third_party_intel`. 
-  - **Fact:** `confidence=observed`, `provenance` verified `recorded_activity` or `operator_input`,
-    `provenance_activity_id` matching recorded activity in this task; `target_response` insufficient;
-    `operator_input` must quote recorded operator message verbatim; **fail closed**.
+  - **Fact:** `confidence=observed`, with verified provenance from the same task. Quote recorded
+    tool output for `recorded_activity` and a recorded operator message for `operator_input`.
+    Use the corresponding `provenance_activity_id`. An echoed argument, command text, or claim
+    embedded in a target response does not demonstrate the outcome. On rejection, check the source
+    activity and use a different verified record only if it independently proves the goal.
   - **Finding:** not triage-excluded; **`db.VerifyFindingProofForNode`** requires **≥1
     server-verified bound `traffic_ref` matching the finding's asset host** (`Traffic.ExchangeExists`);
     `asset_ids` required; recomputed from current bindings; error **fail closed**. Unbound finding
