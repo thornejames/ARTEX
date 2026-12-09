@@ -1,87 +1,80 @@
-# Request Mocking
+# Controlled Request Mocking
 
-Intercept, mock, modify, and block network requests.
+Use request interception to reduce traffic, reproduce client-side states and test error handling without changing the target.
 
-## CLI Route Commands
+## Safety gate
 
-```bash
-# Mock with custom status
-playwright-cli route "**/*.jpg" --status=404
+- Register the base origin and every separately approved origin.
+- Prefer local `fulfill` or `abort`; do not forward requests by default.
+- Never forward POST, PUT, PATCH, DELETE or other mutation methods.
+- Do not remove authentication headers and then forward a request as evidence of an authorization weakness.
+- Do not inject a privileged role, success response or feature flag and report it as server-side impact.
+- Keep mock data synthetic and free of credentials or personal information.
+- Remove routes when the check is complete.
 
-# Mock with JSON body
-playwright-cli route "**/api/users" --body='[{"id":1,"name":"Alice"}]' --content-type=application/json
+## CLI routes
 
-# Mock with custom headers
-playwright-cli route "**/api/data" --body='{"ok":true}' --header="X-Custom: value"
-
-# Remove headers from requests
-playwright-cli route "**/*" --remove-header=cookie,authorization
-
-# List active routes
-playwright-cli route-list
-
-# Remove a route or all routes
-playwright-cli unroute "**/*.jpg"
-playwright-cli unroute
-```
-
-## URL Patterns
-
-```
-**/api/users           - Exact path match
-**/api/*/details       - Wildcard in path
-**/*.{png,jpg,jpeg}    - Match file extensions
-**/search?q=*          - Match query parameters
-```
-
-## Advanced Mocking with run-code
-
-For conditional responses, request body inspection, response modification, or delays:
-
-### Conditional Response Based on Request
+Local responses do not leave the browser:
 
 ```bash
-playwright-cli run-code "async page => {
-  await page.route('**/api/login', route => {
-    const body = route.request().postDataJSON();
-    if (body.username === 'admin') {
-      route.fulfill({ body: JSON.stringify({ token: 'mock-token' }) });
-    } else {
-      route.fulfill({ status: 401, body: JSON.stringify({ error: 'Invalid' }) });
+# Suppress unneeded image traffic.
+playwright-cli -s=<task-session> route "**/*.{png,jpg,jpeg,gif,webp}" --status=404
+
+# Supply synthetic API data for client-side rendering checks.
+playwright-cli -s=<task-session> route "**/api/example" \
+  --body='{"items":[],"source":"local-mock"}' \
+  --content-type=application/json
+
+playwright-cli -s=<task-session> route-list
+playwright-cli -s=<task-session> unroute "**/api/example"
+```
+
+Use exact or narrow patterns. A broad `**/*` route can hide real behavior or intercept third-party traffic.
+
+## Reviewed custom routes
+
+Use `run-code` only after reviewing the complete script under the custom-code safety gate.
+
+Safe local failure simulation:
+
+```javascript
+async page => {
+  await page.route('**/api/approved-read', async route => {
+    const request = route.request();
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method())) {
+      await route.abort('blockedbyclient');
+      return;
     }
+    await route.fulfill({
+      status: 503,
+      contentType: 'application/json',
+      body: JSON.stringify({ error: 'local-test-response' })
+    });
   });
-}"
+}
 ```
 
-### Modify Real Response
+## Real-response reads
 
-```bash
-playwright-cli run-code "async page => {
-  await page.route('**/api/user', async route => {
-    const response = await route.fetch();
-    const json = await response.json();
-    json.isPremium = true;
-    await route.fulfill({ response, json });
-  });
-}"
-```
+`route.fetch()` sends a real request. Use it only when all of the following are true:
 
-### Simulate Network Failures
+1. ARTEX egress has been confirmed.
+2. The request origin is explicitly approved.
+3. The method is GET or HEAD.
+4. The request contains no unintended credentials.
+5. Response retention is approved.
+6. The result will not be represented as a server-side authorization finding unless independently validated.
 
-```bash
-playwright-cli run-code "async page => {
-  await page.route('**/api/offline', route => route.abort('internetdisconnected'));
-}"
-# Options: connectionrefused, timedout, connectionreset, internetdisconnected
-```
+Do not call `route.fetch()` for mutation methods.
 
-### Delayed Response
+## Evidence
 
-```bash
-playwright-cli run-code "async page => {
-  await page.route('**/api/slow', async route => {
-    await new Promise(r => setTimeout(r, 3000));
-    route.fulfill({ body: JSON.stringify({ data: 'loaded' }) });
-  });
-}"
-```
+Record:
+
+- the local route pattern;
+- whether the response was mocked, aborted or passed through;
+- the reviewed source file;
+- the approved origin and method;
+- the difference between client-side behavior and confirmed server behavior.
+
+Always remove the route and close the session after testing.
