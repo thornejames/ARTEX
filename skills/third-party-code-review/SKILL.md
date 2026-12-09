@@ -14,10 +14,7 @@ different mirror). Treat a rejection as final for that code and move on to anoth
 The gate is a **best-effort tripwire on the command text, not a security boundary.** Follow this
 skill even when no approval prompt appears — the prompt is a backstop, not the control.
 
-- **Known bypasses (no prompt will fire):** tabs or `\t`/`\n` JSON escapes between words, a download
-  tool the pattern does not list, splitting `base64 -d > f` from running `f`, writing the URL into a
-  variable first. If you are fetching or running code you did not write, the obligations below apply
-  whether or not you were stopped.
+- Acquisition approval applies to the code and source, regardless of the client, command syntax or tool mode. A missing prompt grants no permission.
 - **Known false positive:** a command that merely mentions an install string (e.g. `grep 'npm
   install' docs/`) can trigger an approval. If you are stopped for something harmless, say so to the
   operator instead of working around it.
@@ -32,12 +29,27 @@ skill even when no approval prompt appears — the prompt is a backstop, not the
 1. Prefer approaches that need no third-party code (the tools already in the image: nuclei, httpx,
    ffuf, sqlmap, katana, dalfox, bbot, playwright; or a short script you write yourself).
 2. If you still need it, state in plain text, before the call: the exact URL, why you need it, and
-   what you expect it to do.
+   what you expect it to do. Specify the version or immutable revision, the destination workspace and any expected digest obtained from a trusted source. Use the approved ARTEX egress route. Acquisition approval does not add a host to task scope.
 
 ## After an approved download, before executing
 1. Compute `sha256sum` of every downloaded file and check `$HOME/third-party-blocklist.txt`.
    If the hash is listed, delete the file and do not run it. The blocklist lives in the executor
    home, which is writable in both normal and isolated runs.
+   A digest identifies the reviewed bytes. An entry's absence from the blocklist does not establish trust.
+   In the task workspace, run this check for each staged regular file. If the executor blocklist is
+   unavailable, resolve that with the operator before execution. A new, empty list is appropriate
+   only when the operator confirms this executor has no existing entries.
+
+   ```sh
+   artifact='./<staged-file>'
+   blocklist="$HOME/third-party-blocklist.txt"
+   test -f "$artifact" && test ! -L "$artifact" && test -r "$blocklist" || exit 1
+   checksum=$(sha256sum < "$artifact") || exit 1
+   digest=${checksum%% *}
+   awk -v digest="$digest" 'tolower($1) == digest { blocked=1 } END { if (blocked) exit 1 }' "$blocklist" || exit 1
+   printf 'Review digest %s\n' "$digest"
+   ```
+
 2. Read the code (`cat`/`sed -n`), then write a short review for the operator:
    - what it does, step by step;
    - every network destination it contacts (hosts, IPs, ports) and whether they are in scope;
@@ -47,7 +59,17 @@ skill even when no approval prompt appears — the prompt is a backstop, not the
    shell to a non-target host, reading platform keys, persistence, further remote stages):
    do NOT run it; append `<sha256>  <url>  <reason>` to `$HOME/third-party-blocklist.txt`;
    record it as a fact; pick another source or approach.
-4. Only run code whose review is clean, and only against declared targets.
+4. Include entry points, package lifecycle hooks, build steps and dependencies that can execute.
+   Stage and inspect these as data. Stop if installation would execute unreviewed code or fetch
+   additional stages. Recheck the digest immediately before use and repeat review if it changes.
+5. For a clean review, use the ARTEX worker to run the intended operation on a synthetic fixture
+   first. Keep credentials and unrelated task data out of the fixture. For active control checks,
+   validate the registered target and technique, task egress and rate budget. Obtain explicit
+   operator approval for privileged, state-changing, disruptive or externally visible actions.
+   Stop on unexpected destinations, effects or scope denials.
+6. Record the source revision, reviewed digests, approval reference, operation, expected and
+   observed results, including negative controls, and cleanup verification. Distinguish a fixture
+   result from evidence collected on the declared target.
 
 ## Never
 - Pipe remote content straight into a shell or interpreter.
