@@ -1,6 +1,7 @@
 ---
 name: api-security
 description: "Actively validate approved REST, GraphQL, WebSocket, and SOAP API security controls with contract conformance checks and designated test identities and fixtures. Use to verify expected access rules and document control gaps."
+mcps: browser
 ---
 
 # API security validation
