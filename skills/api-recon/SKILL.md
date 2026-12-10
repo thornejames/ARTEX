@@ -1,6 +1,7 @@
 ---
 name: api-recon
 description: "Use for authorized frontend and API-surface reconnaissance of web applications, including static JavaScript endpoint extraction, route discovery, parameter mapping, credential-free SPA rendering, controlled browser coverage and safe request observation. Defaults to local response stubs, blocks mutation methods and requires ARTEX egress controls for approved read-only pass-through."
+mcps: browser
 ---
 
 # API Recon (frontend API reconnaissance)
